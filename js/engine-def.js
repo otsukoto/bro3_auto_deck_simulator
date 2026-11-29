@@ -1,6 +1,6 @@
 // ========================================================
-// 【兵士防御計算エンジン】js/engine-def.js (Ver. 2.09)
-// 役割：拠点防衛・南蛮太守5枠最適化、防御アクティブスキル(四神の大聖郭等)は内政官枠(h0〜h1/k0〜k8)のみに配置しパッシブデッキ枠(pickedHPassives/pickedKPassives)には混入させない厳密分離、南蛮太守はパッシブ防御のみ厳密選出、同一デッキ/同一勢力(覇＝全勢力扱い含む)対応、「自拠点の全兵/自拠点の全ての兵/全拠点」等の明示がない防御バフはその拠点のみ有効、主将コピースキル・檄令＆覇超覇補正・2パス/2拠点DP・副将覚醒無効化対応
+// 【兵士防御計算エンジン】js/engine-def.js (Ver. 2.10)
+// 役割：拠点防衛・南蛮太守5枠最適化、副将を含めた武将トータル防御バフ最大値での評価・副将競合による全体低下チェック対応、曹操×呂布(UR覇2700%)等の複数アクティブ防御スキルの正確な合算、拠点縛り内政官での副将開放済み・高スキルレベル優先対応、1.0〜3.0コストパッシブ武将は通常デッキ枠へ優先温存し3.0超の高コストパッシブ武将を南蛮太守へ優先配置、南蛮太守・本拠・拠点＋の各パッシブ合計の表示対応、防御アクティブスキルは内政官枠(h0〜h1/k0〜k8)のみに配置しパッシブデッキ枠(pickedHPassives/pickedKPassives)には混入させない厳密分離、同一デッキ/同一勢力(覇＝全勢力扱い含む)対応、「自拠点の全兵/自拠点の全ての兵/全拠点」等の明示がない防御バフはその拠点のみ有効、主将コピースキル・檄令＆覇超覇補正・2パス/2拠点DP・副将覚醒無効化対応
 // ========================================================
 window.DefEngine = (function() {
     var isDefBuff10 = false;
@@ -27,6 +27,21 @@ window.DefEngine = (function() {
     function getGeneralAdjutantRarityRatio(rarity) {
         var r = String(rarity || 'R').toUpperCase();
         return GENERAL_ADJUTANT_RARITY_RATES[r] !== undefined ? GENERAL_ADJUTANT_RARITY_RATES[r] : 0.40;
+    }
+
+    function getMaxSkillLevel(card) {
+        var maxLv = 0;
+        var skills = (card && card.skills) || [];
+        for (var i = 0; i < skills.length; i++) {
+            var s = skills[i];
+            if (!s) continue;
+            var m = String(s.name || '').match(/LV\s*([0-9]+)/i);
+            if (m) {
+                var lv = parseInt(m[1], 10);
+                if (!isNaN(lv) && lv > maxLv) maxLv = lv;
+            }
+        }
+        return maxLv;
     }
 
     function hasTeisenKeywordInText(txt) {
@@ -479,6 +494,27 @@ window.DefEngine = (function() {
             }
         }
 
+        // 覇武将(isHa)等で第1スキルがアクティブ防御の場合、後続の鏡/鑑/変スキルで同種防御効果を持つものもアクティブ合計へ反映
+        if (!p0.isPassive && p0.tMult > 0) {
+            var totalActiveAll = p0.tMult;
+            for (var sIdx = 1; sIdx < skills.length; sIdx++) {
+                var sk2 = skills[sIdx];
+                if (!sk2 || typeof sk2 !== 'object') continue;
+                var sn2 = String(sk2.name || '').trim();
+                if (sn2.indexOf('覚:') === 0 || sn2.indexOf('副覚:') === 0 || sn2.indexOf('覚醒') !== -1 || isDuelSkill(sk2)) continue;
+                var p2 = parseDefSkill(sk2, targetTroopData, weatherObj);
+                if (!p2.isPassive && !p2.isGuardDeck && p2.tMult > 0) {
+                    if (isHa) {
+                        totalActiveAll += p2.tMult;
+                    }
+                }
+            }
+            if (isHa && totalActiveAll > activeTMult) {
+                activeTMult = totalActiveAll;
+                gMultTotal = Math.max(gMultTotal, totalActiveAll);
+            }
+        }
+
         var tMultTotal = passiveTMult + activeTMult;
         var gMultTotal = passiveGMult + activeGMult;
         var perCountryTotal = passivePerCountry + activePerCountry;
@@ -819,6 +855,40 @@ window.DefEngine = (function() {
                 });
             }
 
+            // 副将を含めた武将トータル期待バフ（主将スキル＋副将コピー/一般副将分）を事前見積もり
+            var estimatedTotalWithAdjMap = Object.create(null);
+            var troopDefWeightEst = Math.max(1000, (targetTroopData.defense * troopCount) / 100);
+            validCards.forEach(function(c) {
+                var dpE = defProbeCache[c.uniqueId];
+                var evE = dpE && dpE.eval;
+                if (!evE) {
+                    estimatedTotalWithAdjMap[c.uniqueId] = 0;
+                    return;
+                }
+                var baseVal = evE.hasManualNaisei
+                    ? (SharedDB.safeNum(evE.activeTMult, 0) + SharedDB.safeNum(evE.activePerCountryMult, 0) * 4 + SharedDB.safeNum(evE.activeDmgReduce, 0) * 15)
+                    : (SharedDB.safeNum(evE.passiveTMult, 0) + SharedDB.safeNum(evE.passivePerCountryMult, 0) * 4 + SharedDB.safeNum(evE.passiveDmgReduce, 0) * 15);
+                var adjEst = 0;
+                if (isReassignMode && !SharedDB.isHaBusho(c) && SharedDB.safeNum(c.maxFukushoCost, 0) > 0) {
+                    var kMultE = getDefKakuseiMult(c);
+                    var copyUnitE = SharedDB.safeNum(evE.firstTMult, 0) / kMultE;
+                    var comboE = SharedDB.findBestAdjutantCombo(c, allMirrorPool, [], 0, {
+                        baseCopyT: copyUnitE,
+                        baseCopyG: SharedDB.safeNum(evE.firstGMult, 0) / kMultE,
+                        wTroop: troopDefWeightEst,
+                        wGen: SharedDB.safeNum(c.baseDefense !== undefined ? c.baseDefense : c.defense, 1000) / 100,
+                        wDef: 50,
+                        generalPool: []
+                    });
+                    comboE.forEach(function(ch) {
+                        adjEst += copyUnitE * (SharedDB.safeNum(ch.copyRate, 0) / 100);
+                    });
+                } else if (!isReassignMode) {
+                    adjEst = SharedDB.safeNum(preExistingAdjTMap[c.uniqueId], 0);
+                }
+                estimatedTotalWithAdjMap[c.uniqueId] = baseVal + adjEst;
+            });
+
             var frontGlobalPool = [];
             var frontBoundPool = [];
             var guardBoundPool = [];
@@ -855,6 +925,7 @@ window.DefEngine = (function() {
                     isBound: ev.mustBeSameBase,
                     isPassive: ev.isPassive,
                     isGuard: ev.isGuard,
+                    hasManualNaisei: Boolean(ev.hasManualNaisei),
                     weather: bestEv.bestWeather
                 };
 
@@ -903,7 +974,13 @@ window.DefEngine = (function() {
 
                     // アクティブ防御スキル（内政官h0〜h1 / k0〜k8使用時のみ有効）がある場合は内政官枠候補として追加
                     if (ev.hasManualNaisei && (aT > 0 || aSame > 0 || aRed > 0)) {
-                        var aScore = aT + (aSame * 4) + (aRed * 15) + (!isReassignMode ? SharedDB.safeNum(preExistingAdjTMap[c.uniqueId], 0) : 0);
+                        var maxFkC = SharedDB.safeNum(c.maxFukushoCost, 0);
+                        var maxLvC = getMaxSkillLevel(c);
+                        var isHaC = SharedDB.isHaBusho(c);
+                        var totalWithAdjC = SharedDB.safeNum(estimatedTotalWithAdjMap[c.uniqueId], aT);
+                        var adjUnlockBonus = maxFkC > 0 ? (200 + maxFkC * 30) : ((isHaC || totalWithAdjC >= 1500) ? 0 : -200);
+                        var skillLvBonus = maxLvC >= 10 ? 150 : (maxLvC > 0 ? (maxLvC - 10) * 40 : 0);
+                        var aScore = Math.max(aT, totalWithAdjC) + (aSame * 4) + (aRed * 15) + adjUnlockBonus + skillLvBonus;
                         var aItem = Object.assign({}, baseItem, {
                             tMult: aScore,
                             rawTMult: aT,
@@ -934,38 +1011,50 @@ window.DefEngine = (function() {
 
             if (isNanbanMode) {
                 var allPassiveForNanban = dedupByCardNo(nanbanPassivePool, usedNos);
-                var expandedCap = honkyoLimit + kyotenLimit + 22.5;
-                var eliteSelection = SharedDB.solveKnapsackDP(expandedCap, allPassiveForNanban).picked;
-                if (!eliteSelection || eliteSelection.length === 0) {
-                    eliteSelection = allPassiveForNanban.slice();
-                }
+                // アクティブ防御スキルを持たない純パッシブ武将（!hasManualNaisei）を南蛮太守5枠へ優先選出
+                var purePassiveForNanban = allPassiveForNanban.filter(function(x) { return !x.hasManualNaisei; });
+                var activeCapablePassiveForNanban = allPassiveForNanban.filter(function(x) { return Boolean(x.hasManualNaisei); });
 
-                eliteSelection.sort(function(a, b) {
+                // 1.0〜3.0コスト武将は通常デッキのコスト効率が高いため温存し、3.0超の高コスト武将を南蛮太守へ優先配置
+                var getNanbanPriorityScore = function(it) {
+                    var val = SharedDB.safeNum(it.tMult, 0);
+                    var c = SharedDB.safeNum(it.effectiveCost, 0);
+                    var score = val + (c * 15);
+                    if (c <= 3.0 + 1e-6) {
+                        score -= 5000;
+                    }
+                    return score;
+                };
+
+                var sortByNanbanValue = function(a, b) {
+                    var diffScore = getNanbanPriorityScore(b) - getNanbanPriorityScore(a);
+                    if (Math.abs(diffScore) > 1e-4) return diffScore;
+                    var diffVal = SharedDB.safeNum(b.tMult, 0) - SharedDB.safeNum(a.tMult, 0);
+                    if (Math.abs(diffVal) > 1e-4) return diffVal;
                     if (Math.abs(b.effectiveCost - a.effectiveCost) > 1e-6) return b.effectiveCost - a.effectiveCost;
                     if (b.isBound !== a.isBound) return b.isBound ? 1 : -1;
-                    return b.tMult - a.tMult;
-                });
+                    return 0;
+                };
 
-                for (var ni = 0; ni < eliteSelection.length && pickedNanbanTaishu.length < 5; ni++) {
-                    var nIt = eliteSelection[ni];
+                var sortedPurePassive = purePassiveForNanban.slice().sort(sortByNanbanValue);
+                for (var ni = 0; ni < sortedPurePassive.length && pickedNanbanTaishu.length < 5; ni++) {
+                    var nIt = sortedPurePassive[ni];
                     var nNo = nIt.card.cardNo || nIt.card.uniqueId;
                     if (usedNos.has(nNo)) continue;
                     pickedNanbanTaishu.push(nIt);
                     usedNos.add(nNo);
                 }
 
+                // 純パッシブ武将だけで5枠に満たない場合のみ、アクティブ防御スキル持ち武将から補完
                 if (pickedNanbanTaishu.length < 5) {
-                    var remPoolN = allPassiveForNanban.filter(function(x) {
+                    var fallbackPoolN = activeCapablePassiveForNanban.filter(function(x) {
                         return !usedNos.has(x.card.cardNo || x.card.uniqueId);
-                    }).sort(function(a, b) {
-                        if (Math.abs(b.effectiveCost - a.effectiveCost) > 1e-6) return b.effectiveCost - a.effectiveCost;
-                        return b.tMult - a.tMult;
-                    });
-                    for (var ni2 = 0; ni2 < remPoolN.length && pickedNanbanTaishu.length < 5; ni2++) {
-                        var nIt2 = remPoolN[ni2];
-                        var nNo2 = nIt2.card.cardNo || nIt2.card.uniqueId;
-                        pickedNanbanTaishu.push(nIt2);
-                        usedNos.add(nNo2);
+                    }).sort(sortByNanbanValue);
+                    for (var ni3 = 0; ni3 < fallbackPoolN.length && pickedNanbanTaishu.length < 5; ni3++) {
+                        var nIt3 = fallbackPoolN[ni3];
+                        var nNo3 = nIt3.card.cardNo || nIt3.card.uniqueId;
+                        pickedNanbanTaishu.push(nIt3);
+                        usedNos.add(nNo3);
                     }
                 }
             }
@@ -1321,6 +1410,23 @@ window.DefEngine = (function() {
                 dmgReduceSum += SharedDB.safeNum(it.dmgReduce, 0);
             });
 
+            var calcPassiveListTotal = function(list) {
+                var sum = 0;
+                if (!Array.isArray(list)) return sum;
+                list.forEach(function(pIt) {
+                    var pAdjT = (adjutantAddedTroopBuffMap && adjutantAddedTroopBuffMap[pIt.card.uniqueId]) || 0;
+                    var pSameBonus = (pIt.perSameCountryMult > 0 && pIt.reqCountry)
+                        ? pIt.perSameCountryMult * countMatchingCountryCards(targetDeckItems, pIt.reqCountry)
+                        : 0;
+                    sum += SharedDB.safeNum(pIt.rawTMult, 0) + pAdjT + pSameBonus;
+                });
+                return sum;
+            };
+
+            var nanbanPassiveTotal = calcPassiveListTotal(pickedNanbanTaishu);
+            var hPassiveTotal = calcPassiveListTotal(pickedHPassives);
+            var kPassiveTotal = calcPassiveListTotal(pickedKPassives);
+
             var defenderBaseDefSum = targetDeckItems.reduce(function(s, it) {
                 return s + SharedDB.safeNum(it.card.baseDefense !== undefined ? it.card.baseDefense : it.card.defense, 1000);
             }, 0) + totalDefenderAdjDefBonus;
@@ -1347,6 +1453,9 @@ window.DefEngine = (function() {
                 isNanbanMode: isNanbanMode,
                 pickedNanbanTaishu: pickedNanbanTaishu,
                 nanbanSavedCost: nanbanSavedCost,
+                nanbanPassiveTotal: nanbanPassiveTotal,
+                hPassiveTotal: hPassiveTotal,
+                kPassiveTotal: kPassiveTotal,
                 targetBase: targetBase,
                 targetTroopData: targetTroopData,
                 troopCount: troopCount,
@@ -1384,8 +1493,8 @@ window.DefEngine = (function() {
 
             currentDefSetup = setup;
             render(setup);
-            var modeTag = isNanbanMode ? ("南蛮モード・太守" + pickedNanbanTaishu.length + "枠 / 節約" + nanbanSavedCost.toFixed(1) + "C") : "通常防衛モード";
-            AppCards.setStatusLog("兵士防御最適化完了 (Ver. 2.08f / " + modeTag + "): 総合防御力 " + finalTotalDefense.toLocaleString());
+            var modeTag = isNanbanMode ? ("南蛮モード・太守" + pickedNanbanTaishu.length + "枠 / パッシブ合計+" + SharedDB.formatBuffNum(nanbanPassiveTotal) + "% / 節約" + nanbanSavedCost.toFixed(1) + "C") : "通常防衛モード";
+            AppCards.setStatusLog("兵士防御最適化完了 (Ver. 2.09j / " + modeTag + "): 総合防御力 " + finalTotalDefense.toLocaleString());
         } catch (err) {
             console.error("DefEngine.run Error:", err);
             AppCards.setStatusLog("兵士防御計算エラー: " + err.message, true);
@@ -1540,14 +1649,19 @@ window.DefEngine = (function() {
                     <div class="text-md font-bold text-white mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 pb-2">
                         <span class="flex items-center space-x-2">
                             <i class="fa-solid fa-crown text-amber-400"></i>
-                            <span>南蛮太守 配置（5枠 / パッシブ防御のみ・コスト0消費・拠点縛り無視）</span>
+                            <span>南蛮太守 配置（5枠 / 1.0〜3.0コスト温存・高コスト優先・コスト0消費・拠点縛り無視）</span>
                         </span>
-                        <span class="text-xs font-mono bg-amber-500 text-black font-extrabold px-2.5 py-0.5 rounded shadow">
-                            太守節約コスト: ${setup.nanbanSavedCost.toFixed(1)}C 分（実質タダ配置）
-                        </span>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-xs font-mono bg-amber-950 text-amber-300 border border-amber-400/50 font-extrabold px-2.5 py-0.5 rounded shadow">
+                                南蛮太守パッシブ合計: +${SharedDB.formatBuffNum(setup.nanbanPassiveTotal)}%
+                            </span>
+                            <span class="text-xs font-mono bg-amber-500 text-black font-extrabold px-2.5 py-0.5 rounded shadow">
+                                太守節約コスト: ${setup.nanbanSavedCost.toFixed(1)}C 分（実質タダ配置）
+                            </span>
+                        </div>
                     </div>
                     <div class="text-xs text-amber-200/80 mb-3">
-                        <i class="fa-solid fa-circle-info text-amber-400 mr-1"></i>防御系パッシブスキルのみを対象に、コスト1.0等の軽量パッシブは表デッキへ温存しつつ、高コスト（4.5C・4.0C等）の強力パッシブ武将を太守5枠へ優先配置しています。
+                        <i class="fa-solid fa-circle-info text-amber-400 mr-1"></i>1.0〜3.0コストのパッシブ武将は通常デッキのコスト効率を活かすためデッキ枠へ温存し、3.0超の高コストパッシブ武将を南蛮太守5枠へ優先配置しています。
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
                         ${taishuSlotsHTML}
@@ -1585,7 +1699,7 @@ window.DefEngine = (function() {
                 <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 border-b border-gray-800 pb-4 gap-4">
                     <div>
                         <div class="flex flex-wrap items-center gap-1.5 mb-2">
-                            <span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">兵士防御計算結果 (Ver. 2.08f)</span>
+                            <span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">兵士防御計算結果 (Ver. 2.09j)</span>
                             <span class="bg-gray-800 border border-gray-600 text-amber-300 text-[10px] font-bold px-2 py-0.5 rounded">有効内政枠: 本拠${setup.maxHonkyoNaisei} + 拠点${setup.maxKyotenNaisei}</span>
                             ${extraBadges}
                             <h3 class="text-lg font-bold text-white ml-1">【防衛拠点: <span class="${baseColor}">${baseLabel}</span>】</h3>
@@ -1622,7 +1736,10 @@ window.DefEngine = (function() {
                         ${renderActiveSlotHTML('h0', '1. 本拠', 0 < setup.maxHonkyoNaisei)}
                         ${renderActiveSlotHTML('h1', '2. 塔', 1 < setup.maxHonkyoNaisei)}
                     </div>
-                    <div class="text-xs text-gray-400 mb-1"><i class="fa-solid fa-bolt mr-1"></i>本拠デッキ空き枠 (自動・パッシブ: ${setup.chosenBasePassives.length}枚)</div>
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-400 mb-1">
+                        <span><i class="fa-solid fa-bolt mr-1"></i>本拠デッキ空き枠 (自動・パッシブ: ${setup.chosenBasePassives.length}枚)</span>
+                        <span class="font-mono text-sky-300 font-bold">パッシブ合計: +${SharedDB.formatBuffNum(setup.hPassiveTotal)}%</span>
+                    </div>
                     <div class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3 mb-4">${renderCardListHTML(setup.chosenBasePassives, false)}</div>
                     <div class="mt-4 border-t border-gray-700 pt-2 flex justify-between text-xs text-purple-400 mb-1">
                         <span><i class="fa-solid fa-shield-halved mr-1"></i>裏・警護デッキ (${setup.chosenBaseGuards.length}枚)</span>
@@ -1640,7 +1757,10 @@ window.DefEngine = (function() {
                     <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 mb-4">
                         ${kyotenSlotsHTML}
                     </div>
-                    <div class="text-xs text-gray-400 mb-1"><i class="fa-solid fa-bolt mr-1"></i>拠点＋デッキ空き枠 (自動・パッシブ: ${setup.chosenSubPassives.length}枚)</div>
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-400 mb-1">
+                        <span><i class="fa-solid fa-bolt mr-1"></i>拠点＋デッキ空き枠 (自動・パッシブ: ${setup.chosenSubPassives.length}枚)</span>
+                        <span class="font-mono text-sky-300 font-bold">パッシブ合計: +${SharedDB.formatBuffNum(setup.kPassiveTotal)}%</span>
+                    </div>
                     <div class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3 mb-4">${renderCardListHTML(setup.chosenSubPassives, false)}</div>
                     <div class="mt-4 border-t border-gray-700 pt-2 flex justify-between text-xs text-purple-400 mb-1">
                         <span><i class="fa-solid fa-shield-halved mr-1"></i>裏・警護デッキ (${setup.chosenSubGuards.length}枚)</span>
