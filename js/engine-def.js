@@ -1,6 +1,6 @@
 // ========================================================
-// 【兵士防御計算エンジン】js/engine-def.js (Ver. 2.10d)
-// 役割：拠点防衛・南蛮太守5枠最適化、高地(×1.2)スライドボタンを「防御力10%UP (課金)」の横へ自動配置(HTML編集不要)、旧「防衛する兵種」「防衛兵数」「兵科相性倍率」の非表示/整理、8兵種(重盾兵・戦斧兵・双剣兵・大錘兵・重装槍兵・重装弓兵・重装騎兵・禁軍兵)×7兵科防御力(歩兵防御力/槍兵防御力/弓兵防御力/騎兵防御力/斧兵防御力/双兵防御力/錘兵防御力)の7種類一覧表示対応、8兵数入力欄＆トータル防御力表示対応、低コスト高数値パッシブ武将(曹憲・曹節・曹華等)は通常デッキ枠へ優先温存、副将込みトータル最大値・複数アクティブスキル合算・拠点縛り内政官優先対応
+// 【兵士防御計算エンジン】js/engine-def.js (Ver. 2.10e)
+// 役割：拠点防衛・南蛮太守5枠最適化、本拠/拠点＋防衛切替＆本拠30-拠点25/本拠25-拠点30コスト切替の誤非表示防止と常時表示保証、高地(×1.2)スライドボタンを「防御力10%UP (課金)」の横へ自動配置(HTML編集不要)、旧「防衛する兵種」「防衛兵数」「兵科相性倍率」のみピンポイント非表示、8兵種(重盾兵・戦斧兵・双剣兵・大錘兵・重装槍兵・重装弓兵・重装騎兵・禁軍兵)×7兵科防御力(歩兵防御力/槍兵防御力/弓兵防御力/騎兵防御力/斧兵防御力/双兵防御力/錘兵防御力)の7種類一覧表示対応、8兵数入力欄＆トータル防御力表示対応、低コスト高数値パッシブ武将(曹憲・曹節・曹華等)は通常デッキ枠へ優先温存、副将込みトータル最大値・複数アクティブスキル合算・拠点縛り内政官優先対応
 // ========================================================
 window.DefEngine = (function() {
     var isDefBuff10 = false;
@@ -41,6 +41,21 @@ window.DefEngine = (function() {
             if (btnOff) btnOff.className = "py-1 text-xs font-bold rounded-lg transition bg-gray-700 text-white shadow cursor-pointer";
             if (btnOn) btnOn.className = "py-1 text-xs font-bold rounded-lg transition text-gray-400 hover:text-white cursor-pointer";
             if (lbl) lbl.textContent = "通常 (×1.0)";
+        }
+    }
+
+    function restoreEssentialControls() {
+        var keepIds = ['defTargetBase', 'defCostDist', 'defHonkyoNaiseiSlots', 'defKyotenNaiseiSlots', 'btnDefBuff10Off', 'btnDefBuff10On', 'labelDefBuff10Status'];
+        for (var i = 0; i < keepIds.length; i++) {
+            var el = document.getElementById(keepIds[i]);
+            if (!el) continue;
+            var cur = el;
+            for (var d = 0; d < 6 && cur && cur.tagName !== 'BODY'; d++) {
+                if (cur.style && cur.style.display === 'none') {
+                    cur.style.display = '';
+                }
+                cur = cur.parentElement;
+            }
         }
     }
 
@@ -103,22 +118,36 @@ window.DefEngine = (function() {
         syncElevationUI();
     }
 
+    function containerHasEssentialControl(container) {
+        if (!container) return false;
+        var essentialIds = ['defTargetBase', 'defCostDist', 'defHonkyoNaiseiSlots', 'defKyotenNaiseiSlots', 'btnDefBuff10Off', 'btnDefBuff10On', 'btnDefGoOff', 'btnDefGoOn', 'defElevationBesideBuff10Area', 'def8TroopInputsArea', 'defDeckResultArea'];
+        for (var i = 0; i < essentialIds.length; i++) {
+            var cEl = document.getElementById(essentialIds[i]);
+            if (cEl && container.contains(cEl)) return true;
+        }
+        return false;
+    }
+
     function cleanupLegacyControls() {
         var legacyIds = ['defTroop', 'defTroopCount', 'defMatchup', 'defMatchupMult', 'labelDefMatchupStatus'];
         for (var i = 0; i < legacyIds.length; i++) {
             var el = document.getElementById(legacyIds[i]);
             if (el) {
-                var box = el.closest ? el.closest('div.mb-3, div.mb-4, div.form-group, label, .legacy-def-control') : null;
-                if (box && box.id !== 'def8TroopInputsArea' && box.id !== 'defDeckResultArea') {
+                var box = el.closest ? el.closest('.legacy-def-control') : null;
+                if (!box && el.parentElement && el.parentElement.childElementCount <= 2 && !containerHasEssentialControl(el.parentElement)) {
+                    box = el.parentElement;
+                }
+                if (box && box.id !== 'def8TroopInputsArea' && box.id !== 'defDeckResultArea' && !containerHasEssentialControl(box)) {
                     box.style.display = 'none';
                 } else {
                     el.style.display = 'none';
-                    if (el.parentElement && el.parentElement.tagName === 'LABEL') {
+                    if (el.parentElement && el.parentElement.tagName === 'LABEL' && !containerHasEssentialControl(el.parentElement)) {
                         el.parentElement.style.display = 'none';
                     }
                 }
             }
         }
+        restoreEssentialControls();
     }
 
     function getTroopBaseDefense(troop, enemyDefType) {
@@ -1821,7 +1850,7 @@ window.DefEngine = (function() {
             render(setup);
             var modeTag = isNanbanMode ? ("南蛮モード・太守" + pickedNanbanTaishu.length + "枠 / パッシブ合計+" + SharedDB.formatBuffNum(nanbanPassiveTotal) + "% / 節約" + nanbanSavedCost.toFixed(1) + "C") : "通常防衛モード";
             var elevTag = defElevation === 'HIGHLAND' ? '高地×1.2' : '通常×1.0';
-            AppCards.setStatusLog("兵士防御最適化完了 (Ver. 2.10d / " + elevTag + " / " + modeTag + "): トータル防御力 " + finalTotalDefense.toLocaleString());
+            AppCards.setStatusLog("兵士防御最適化完了 (Ver. 2.10e / " + elevTag + " / " + modeTag + "): トータル防御力 " + finalTotalDefense.toLocaleString());
         } catch (err) {
             console.error("DefEngine.run Error:", err);
             AppCards.setStatusLog("兵士防御計算エラー: " + err.message, true);
@@ -2043,7 +2072,7 @@ window.DefEngine = (function() {
                     <div class="lg:col-span-6 flex flex-col justify-between">
                         <div>
                             <div class="flex flex-wrap items-center gap-1.5 mb-2">
-                                <span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">兵士防御計算結果 (Ver. 2.10d)</span>
+                                <span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">兵士防御計算結果 (Ver. 2.10e)</span>
                                 <span class="bg-gray-800 border border-gray-600 text-amber-300 text-[10px] font-bold px-2 py-0.5 rounded">有効内政枠: 本拠${setup.maxHonkyoNaisei} + 拠点${setup.maxKyotenNaisei}</span>
                                 ${extraBadges}
                                 <h3 class="text-lg font-bold text-white ml-1">【防衛拠点: <span class="${baseColor}">${baseLabel}</span>】</h3>
