@@ -1,6 +1,6 @@
 // ========================================================
-// 【兵士防御計算エンジン】js/engine-def.js (Ver. 2.10e)
-// 役割：拠点防衛・南蛮太守5枠最適化、本拠/拠点＋防衛切替＆本拠30-拠点25/本拠25-拠点30コスト切替の誤非表示防止と常時表示保証、高地(×1.2)スライドボタンを「防御力10%UP (課金)」の横へ自動配置(HTML編集不要)、旧「防衛する兵種」「防衛兵数」「兵科相性倍率」のみピンポイント非表示、8兵種(重盾兵・戦斧兵・双剣兵・大錘兵・重装槍兵・重装弓兵・重装騎兵・禁軍兵)×7兵科防御力(歩兵防御力/槍兵防御力/弓兵防御力/騎兵防御力/斧兵防御力/双兵防御力/錘兵防御力)の7種類一覧表示対応、8兵数入力欄＆トータル防御力表示対応、低コスト高数値パッシブ武将(曹憲・曹節・曹華等)は通常デッキ枠へ優先温存、副将込みトータル最大値・複数アクティブスキル合算・拠点縛り内政官優先対応
+// 【兵士防御計算エンジン】js/engine-def.js (Ver. 2.10o)
+// 役割：拠点防衛・南蛮太守5枠最適化、内政官スキルの自己鏡(主将の帝明鏡/帝明鑑)合算修正(1080×3+1080×2=5400%対応)、fukusho要素のレアリティ自動補完、2.10f以降の副将重複No選出バグ修正(正規化cardNo・uniqueIdによる完全重複排除)、副将の同一No禁止＆主将同名禁止＆同一主将への同名副将重複配置禁止、副将レアリティ上限(主将レアリティ以下・L主将にSL不可)厳守、鏡/錬鏡/明鏡の同一レアリティ制限＆錬鏡の同一勢力限定効果の厳密適用、内政官スキル副将の数値反映確実化、副将コスト上限(主将コスト以下＆最大副将コスト以下)厳守、本拠/拠点＋防衛切替＆本拠30-拠点25/本拠25-拠点30コスト切替の誤非表示防止と常時表示保証、高地(×1.2)スライドボタンを「防御力10%UP (課金)」の横へ自動配置(HTML編集不要)、旧「防衛する兵種」「防衛兵数」「兵科相性倍率」のみピンポイント非表示、8兵種(重盾兵・戦斧兵・双剣兵・大錘兵・重装槍兵・重装弓兵・重装騎兵・禁軍兵)×7兵科防御力(歩兵防御力/槍兵防御力/弓兵防御力/騎兵防御力/斧兵防御力/双兵防御力/錘兵防御力)の7種類一覧表示対応、8兵数入力欄＆トータル防御力表示対応、低コスト高数値パッシブ武将(曹憲・曹節・曹華等)は通常デッキ枠へ優先温存、副将込みトータル最大値・複数アクティブスキル合算・拠点縛り内政官優先対応
 // ========================================================
 window.DefEngine = (function() {
     var isDefBuff10 = false;
@@ -23,6 +23,336 @@ window.DefEngine = (function() {
     ];
 
     var DEF_COLUMNS = ['歩兵', '槍兵', '弓兵', '騎兵', '斧兵', '双兵', '錘兵'];
+
+    var RARITY_RANK = {
+        'SL': 7,
+        'L':  6,
+        'UR': 5,
+        'SR': 4,
+        'R':  3,
+        'UC': 2,
+        'C':  1
+    };
+
+    function getRarityRank(r) {
+        var key = String(r || 'R').toUpperCase().trim();
+        return RARITY_RANK[key] !== undefined ? RARITY_RANK[key] : 3;
+    }
+
+    function getEffectiveAdjutantRarity(adjObj) {
+        if (!adjObj || typeof adjObj !== 'object') return 'R';
+        var fkCard = adjObj.card || adjObj;
+        var explicit = fkCard.rarity || adjObj.rarity || (adjObj.info && adjObj.info.rarity);
+        if (explicit) return String(explicit).toUpperCase().trim();
+        var inf = SharedDB.getMirrorSkillInfo ? SharedDB.getMirrorSkillInfo(fkCard) : null;
+        if (inf && inf.rarity) return String(inf.rarity).toUpperCase().trim();
+        return 'R';
+    }
+
+    function isAdjutantRarityAllowed(masterCard, adjObj) {
+        if (!masterCard || !adjObj) return false;
+        var mRank = getRarityRank(masterCard.rarity);
+        var aRank = getRarityRank(getEffectiveAdjutantRarity(adjObj));
+        return aRank <= mRank;
+    }
+
+    function getExactBushoName(obj) {
+        if (!obj || typeof obj !== 'object') return '';
+        var c = obj.card || obj;
+        var raw = String(c.name || obj.name || '').trim();
+        return raw.replace(/\s+/g, '');
+    }
+
+    function getNormalizedBushoNo(obj) {
+        if (!obj || typeof obj !== 'object') return '';
+        var c = obj.card || obj;
+        var raw = String(c.cardNo || c.card_no || obj.cardNo || obj.card_no || '').trim();
+        var digits = raw.replace(/[^0-9]/g, '');
+        if (digits) return digits;
+        if (c.imageSrc || obj.imageSrc) {
+            var mImg = String(c.imageSrc || obj.imageSrc).match(/\/([0-9]+)_/);
+            if (mImg) return mImg[1];
+        }
+        return raw;
+    }
+
+    function isAdjutantAllowedByNameAndNo(masterCard, currentAssigned, candObj) {
+        if (!masterCard || !candObj) return false;
+        var mName = getExactBushoName(masterCard);
+        var mNo = getNormalizedBushoNo(masterCard);
+        var cName = getExactBushoName(candObj);
+        var cNo = getNormalizedBushoNo(candObj);
+
+        if (mName && cName && mName === cName) return false;
+        if (mNo && cNo && mNo === cNo) return false;
+
+        if (Array.isArray(currentAssigned)) {
+            for (var i = 0; i < currentAssigned.length; i++) {
+                var ex = currentAssigned[i];
+                if (!ex) continue;
+                var exName = getExactBushoName(ex);
+                var exNo = getNormalizedBushoNo(ex);
+                if (cName && exName && cName === exName) return false;
+                if (cNo && exNo && cNo === exNo) return false;
+            }
+        }
+        return true;
+    }
+
+    function isSameRarityForMirror(masterCard, adjObj) {
+        if (!masterCard || !adjObj) return false;
+        var mR = String(masterCard.rarity || '').toUpperCase().trim();
+        var aR = getEffectiveAdjutantRarity(adjObj);
+        if (!mR || !aR) return false;
+        return mR === aR;
+    }
+
+    function normalizeCountryForMatch(cVal) {
+        var s = String(cVal || '').trim();
+        if (s === '群' || s === '群雄') return '他';
+        return s;
+    }
+
+    function isSameCountryForMirror(masterCard, adjObj) {
+        if (!masterCard || !adjObj) return false;
+        var mCountry = normalizeCountryForMatch(masterCard.country);
+        var fkCard = adjObj.card || adjObj;
+        var fCountry = normalizeCountryForMatch(fkCard.country || adjObj.country);
+        if (!mCountry || !fCountry) return false;
+        if (SharedDB.isHaBusho(masterCard) || mCountry === '覇' || SharedDB.isHaBusho(fkCard) || fCountry === '覇') {
+            return true;
+        }
+        return mCountry === fCountry;
+    }
+
+    function extractAllAdjutantText(fkObj) {
+        if (!fkObj || typeof fkObj !== 'object') return '';
+        var fkCard = fkObj.card || fkObj;
+        var parts = [
+            fkObj.name, fkObj.label, fkObj.description, fkObj.skillName, fkObj.subSkill,
+            fkCard.name, fkCard.label, fkCard.description, fkCard.skillName, fkCard.subSkill
+        ];
+        if (Array.isArray(fkObj.skills)) {
+            fkObj.skills.forEach(function(sk) {
+                if (sk) parts.push(sk.name, sk.description);
+            });
+        }
+        if (Array.isArray(fkCard.skills)) {
+            fkCard.skills.forEach(function(sk) {
+                if (sk) parts.push(sk.name, sk.description);
+            });
+        }
+        return parts.filter(Boolean).join(' ');
+    }
+
+    function getTeirenMirrorInfo(fkObj) {
+        if (!fkObj || typeof fkObj !== 'object') return null;
+        var txt = extractAllAdjutantText(fkObj);
+        if (txt.indexOf('帝錬鏡') !== -1 || txt.indexOf('錬鏡') !== -1) {
+            return { type: 'teiren', label: '帝錬鏡', rate: 100 };
+        }
+        return null;
+    }
+
+    function isMeikyoMirrorObj(fkObj, inf) {
+        if (inf && (inf.type === 'meikyo' || String(inf.label || '').indexOf('明鏡') !== -1 || String(inf.label || '').indexOf('明鑑') !== -1)) {
+            return true;
+        }
+        var txt = extractAllAdjutantText(fkObj);
+        return txt.indexOf('明鏡') !== -1 || txt.indexOf('明鑑') !== -1;
+    }
+
+    function isAnyMirrorObj(fkObj, inf) {
+        if (getTeirenMirrorInfo(fkObj)) return true;
+        if (isMeikyoMirrorObj(fkObj, inf)) return true;
+        if (inf) return true;
+        var txt = extractAllAdjutantText(fkObj);
+        return txt.indexOf('鏡') !== -1 || txt.indexOf('鑑') !== -1;
+    }
+
+    function getMirrorInfoWithTeiren(fkObj) {
+        var tInfo = getTeirenMirrorInfo(fkObj);
+        if (tInfo) return tInfo;
+        return SharedDB.getMirrorSkillInfo ? SharedDB.getMirrorSkillInfo(fkObj) : null;
+    }
+
+    function resolveAdjutantCopyRate(masterCard, fkObj, inf) {
+        if (!masterCard || !fkObj) return 0;
+        if (!isAdjutantRarityAllowed(masterCard, fkObj)) return 0;
+
+        var tInfo = getTeirenMirrorInfo(fkObj);
+        if (tInfo) {
+            if (!isSameRarityForMirror(masterCard, fkObj)) return 0;
+            if (!isSameCountryForMirror(masterCard, fkObj)) return 0;
+            return 100;
+        }
+
+        if (isMeikyoMirrorObj(fkObj, inf)) {
+            if (!isSameRarityForMirror(masterCard, fkObj)) return 0;
+            var mRate = SharedDB.safeNum(fkObj.copyRate, 0) > 0
+                ? SharedDB.safeNum(fkObj.copyRate, 0)
+                : (inf && SharedDB.safeNum(inf.rate, 0) > 0 ? SharedDB.safeNum(inf.rate, 0) : 80);
+            return mRate;
+        }
+
+        if (isAnyMirrorObj(fkObj, inf)) {
+            if (!isSameRarityForMirror(masterCard, fkObj)) return 0;
+            var anyRate = SharedDB.safeNum(fkObj.copyRate, 0) > 0
+                ? SharedDB.safeNum(fkObj.copyRate, 0)
+                : (inf && SharedDB.safeNum(inf.rate, 0) > 0 ? SharedDB.safeNum(inf.rate, 0) : SharedDB.calcAdjutantEffectiveCopyRate(masterCard, fkObj, inf));
+            return anyRate;
+        }
+
+        var sharedRate = SharedDB.calcAdjutantEffectiveCopyRate(masterCard, fkObj, inf);
+        if (SharedDB.safeNum(sharedRate, 0) > 0) return SharedDB.safeNum(sharedRate, 0);
+        if (SharedDB.safeNum(fkObj && fkObj.copyRate, 0) > 0) return SharedDB.safeNum(fkObj.copyRate, 0);
+        return 0;
+    }
+
+    function getMasterCopyUnitValue(masterCard, item) {
+        var firstT = SharedDB.safeNum(item && item.firstTMult, 0);
+        var rawT = SharedDB.safeNum(item && item.rawTMult, 0);
+        var baseVal = firstT > 0 ? firstT : rawT;
+        if (baseVal <= 0) return 0;
+
+        var awakeInfo = SharedDB.getAwakeningInfo ? SharedDB.getAwakeningInfo(masterCard) : null;
+        if (awakeInfo && awakeInfo.hasAwakening && awakeInfo.isFirstSkillTarget && awakeInfo.multiplier > 1.0 && firstT > 0) {
+            return firstT / awakeInfo.multiplier;
+        }
+        return baseVal;
+    }
+
+    function canPlaceAdjutantOnMaster(masterCurrentCost, usedAdjCost, maxAdjCost, fkCost) {
+        var cFk = SharedDB.safeNum(fkCost, 0);
+        var cMaster = SharedDB.safeNum(masterCurrentCost, 4.5);
+        var cUsed = SharedDB.safeNum(usedAdjCost, 0);
+        var cMax = SharedDB.safeNum(maxAdjCost, cMaster);
+        if (cFk > cMaster + 1e-6) return false;
+        if (cUsed + cFk > cMax + 1e-6) return false;
+        return true;
+    }
+
+    function selectBestAdjutantsForMaster(master, currentAssigned, usedCost, availableMirrors, validGenCands, usedMirrorIds, usedMirrorNos) {
+        var mCard = master.card;
+        var mRarity = String(mCard.rarity || 'SL').toUpperCase();
+        var maxSlots = mRarity === 'SL' ? 2 : 1;
+        var remainingSlots = Math.max(0, maxSlots - currentAssigned.length);
+        if (remainingSlots <= 0) return [];
+
+        var masterCurrentCost = SharedDB.safeNum(master.currentMasterCost !== undefined ? master.currentMasterCost : mCard.cost, 4.5);
+        var maxAdjCost = SharedDB.safeNum(master.maxCost, masterCurrentCost);
+
+        var candList = [];
+        var seenCandNosInPool = new Set();
+
+        for (var i = 0; i < availableMirrors.length; i++) {
+            var m = availableMirrors[i];
+            if (!m) continue;
+            if (!isAdjutantRarityAllowed(mCard, m)) continue;
+            if (!isAdjutantAllowedByNameAndNo(mCard, currentAssigned, m)) continue;
+            var mId = String(m.uniqueId || '');
+            var mNo = getNormalizedBushoNo(m);
+            if ((mId && usedMirrorIds.has(mId)) || (mNo && usedMirrorNos.has(mNo))) continue;
+            if (mNo && seenCandNosInPool.has(mNo)) continue;
+            if (mNo) seenCandNosInPool.add(mNo);
+
+            var fkCost = SharedDB.safeNum((m.card && m.card.cost) !== undefined ? m.card.cost : m.cost, 0);
+            if (!canPlaceAdjutantOnMaster(masterCurrentCost, usedCost, maxAdjCost, fkCost)) continue;
+
+            var ratePct = resolveAdjutantCopyRate(mCard, m, m.info);
+            var addT = SharedDB.safeNum(master.baseCopyTVal, 0) * (ratePct / 100);
+            var addG = SharedDB.safeNum(master.baseCopyGVal, 0) * (ratePct / 100);
+            var defB = SharedDB.safeNum(m.defBonus, 0);
+            var score = addT * 100 + addG + defB * 0.05;
+            if (score <= 0) continue;
+
+            var normalizedMirrorObj = Object.assign({}, m, {
+                cardNo: mNo || String(m.cardNo || ''),
+                copyRate: ratePct,
+                label: ratePct > 0
+                    ? formatMirrorLabelWithCost(m.info || getTeirenMirrorInfo(m), ratePct)
+                    : ((m.label || '鏡') + ' (条件不一致 0%)')
+            });
+
+            candList.push({
+                item: normalizedMirrorObj,
+                cost: fkCost,
+                addT: addT,
+                addG: addG,
+                defBonus: defB,
+                score: score,
+                isGen: false
+            });
+        }
+
+        for (var j = 0; j < validGenCands.length; j++) {
+            var gc = validGenCands[j];
+            if (!gc) continue;
+            if (!isAdjutantRarityAllowed(mCard, gc)) continue;
+            if (!isAdjutantAllowedByNameAndNo(mCard, currentAssigned, gc)) continue;
+            var gId = String(gc.uniqueId || '');
+            var gNo = getNormalizedBushoNo(gc);
+            if ((gId && usedMirrorIds.has(gId)) || (gNo && usedMirrorNos.has(gNo))) continue;
+            if (gNo && seenCandNosInPool.has(gNo)) continue;
+            if (gNo) seenCandNosInPool.add(gNo);
+
+            var gCost = SharedDB.safeNum((gc.card && gc.card.cost) !== undefined ? gc.card.cost : gc.cost, 0);
+            if (!canPlaceAdjutantOnMaster(masterCurrentCost, usedCost, maxAdjCost, gCost)) continue;
+
+            var gT = SharedDB.safeNum(gc.genStats && gc.genStats.defT, SharedDB.safeNum(gc.genTMult, 0));
+            var gG = SharedDB.safeNum(gc.genStats && gc.genStats.defG, SharedDB.safeNum(gc.genGMult, 0));
+            var gDefB = SharedDB.safeNum(gc.defBonus, 0);
+            var gScore = gT * 100 + gG + gDefB * 0.05;
+            if (gScore <= 0) continue;
+
+            candList.push({
+                item: Object.assign({}, gc, { cardNo: gNo || String(gc.cardNo || '') }),
+                cost: gCost,
+                addT: gT,
+                addG: gG,
+                defBonus: gDefB,
+                score: gScore,
+                isGen: true
+            });
+        }
+
+        var bestCombo = [];
+        var bestScore = 0;
+
+        function hasConflictWithChosen(chosenEntries, candidateEntry) {
+            for (var ci = 0; ci < chosenEntries.length; ci++) {
+                var exItem = chosenEntries[ci].item;
+                var nItem = candidateEntry.item;
+                var exName = getExactBushoName(exItem);
+                var nName = getExactBushoName(nItem);
+                var exNo = getNormalizedBushoNo(exItem);
+                var nNo = getNormalizedBushoNo(nItem);
+                if (exName && nName && exName === nName) return true;
+                if (exNo && nNo && exNo === nNo) return true;
+            }
+            return false;
+        }
+
+        function searchCombo(idx, countPicked, curCostSum, scoreSum, chosenArr) {
+            if (scoreSum > bestScore + 1e-6) {
+                bestScore = scoreSum;
+                bestCombo = chosenArr.slice();
+            }
+            if (countPicked >= remainingSlots || idx >= candList.length) return;
+
+            for (var k = idx; k < candList.length; k++) {
+                var cnd = candList[k];
+                if (usedCost + curCostSum + cnd.cost > maxAdjCost + 1e-6) continue;
+                if (hasConflictWithChosen(chosenArr, cnd)) continue;
+                chosenArr.push(cnd);
+                searchCombo(k + 1, countPicked + 1, curCostSum + cnd.cost, scoreSum + cnd.score, chosenArr);
+                chosenArr.pop();
+            }
+        }
+
+        searchCombo(0, 0, 0, 0, []);
+        return bestCombo.map(function(entry) { return entry.item; });
+    }
 
     function getElevationMultiplier() {
         return defElevation === 'HIGHLAND' ? 1.2 : 1.0;
@@ -315,7 +645,6 @@ window.DefEngine = (function() {
 
     var defSkillCache = Object.create(null);
 
-    // 一般武将を副将にセットした際のレアリティ別スキル発動倍率
     var GENERAL_ADJUTANT_RARITY_RATES = {
         'SL': 0.80,
         'L':  0.70,
@@ -358,16 +687,8 @@ window.DefEngine = (function() {
         if (!fk || typeof fk !== 'object') return false;
         var inf = SharedDB.getMirrorSkillInfo ? SharedDB.getMirrorSkillInfo(fk) : null;
         if (inf && (inf.type === 'senkyo' || inf.type === 'teisen' || inf.type === 'teisenkyo')) return true;
-        var topTxt = String(fk.name || '') + ' ' + String(fk.label || '') + ' ' + String(fk.description || '') + ' ' + (inf ? String(inf.label || '') : '');
+        var topTxt = extractAllAdjutantText(fk) + ' ' + (inf ? String(inf.label || '') : '');
         if (hasTeisenKeywordInText(topTxt)) return true;
-        if (Array.isArray(fk.skills)) {
-            for (var i = 0; i < fk.skills.length; i++) {
-                var sk = fk.skills[i];
-                if (!sk) continue;
-                var skTxt = String(sk.name || '') + ' ' + String(sk.description || '');
-                if (hasTeisenKeywordInText(skTxt)) return true;
-            }
-        }
         return false;
     }
 
@@ -403,6 +724,9 @@ window.DefEngine = (function() {
 
     function formatMirrorLabelWithCost(inf, effRate) {
         if (!inf) return '';
+        if (inf.type === 'teiren') {
+            return '帝錬鏡 ' + (Math.round(effRate * 10) / 10) + '%';
+        }
         if (inf.type === 'meikyo' && Math.abs(effRate - SharedDB.safeNum(inf.rate, 80)) > 0.05) {
             return inf.label + '→' + (Math.round(effRate * 10) / 10) + '%';
         }
@@ -479,7 +803,6 @@ window.DefEngine = (function() {
         return isNaN(n) ? 0 : n;
     }
 
-    // 「自拠点の全兵」「自拠点の全ての兵」「全拠点」等の全拠点対象明示があるかを判定
     function isAllBasesDefenseDesc(normDesc) {
         if (!normDesc) return false;
         if (normDesc.indexOf('同一デッキ') !== -1 ||
@@ -512,7 +835,6 @@ window.DefEngine = (function() {
             return res;
         }
 
-        // 「自動で発動」「自動発動」「全滅時も発動」「パッシブ」等の明記がある場合のみパッシブ判定
         var hasExplicitManual = /(?:スキル使用中|スキル発動時|発動すると|一定時間|勅令|襲令|斗魂令|号令|戦陣|極意)/.test(normDesc) &&
                                 normDesc.indexOf('自動で発動') === -1 && normDesc.indexOf('自動発動') === -1;
 
@@ -531,7 +853,6 @@ window.DefEngine = (function() {
             }
         }
 
-        // 「自拠点の全兵」「自拠点の全ての兵」「全拠点」等の記述がなければその拠点のみ有効(mustBeSameBase = true)
         var isAllBases = isAllBasesDefenseDesc(normDesc);
         res.mustBeSameBase = !isAllBases;
 
@@ -553,13 +874,11 @@ window.DefEngine = (function() {
             res.reqCountry = mSameC[1];
             res.perSameCountryMult = parseFloat(mSameC[2]) * wMult;
             res.mustBeSameBase = true;
-            // 「自動で発動」等の明記がない場合はパッシブではなく内政官(h0〜h1/k0〜k8)使用時のみ有効
             res.isManualNaisei = !res.isPassive;
             defSkillCache[cacheKey] = res;
             return res;
         }
 
-        // パッシブ明記のない防御スキルは内政官(h0〜h1/k0〜k8)使用時のみ効果を発揮
         if (!res.isPassive) {
             res.isManualNaisei = true;
         }
@@ -629,11 +948,6 @@ window.DefEngine = (function() {
         return v > 0;
     }
 
-    // =========================================================================
-    // 一般武将を副将にセットした時の第1スキル評価
-    // ※副将のスキル効果はレアリティに応じて SL:80% / L:70% / UR:60% / SR:50% / R:40% で発動
-    // ※副将時は覚醒スキル（覚:）が無効化されるため、覚醒対象なら覚醒倍率（3〜4倍）で割り戻す
-    // =========================================================================
     function buildDefGeneralAdjutantCand(gCard, targetTroopData, weatherObj, isExactDefendedBaseSlot, isGuardMaster, targetMasterCost) {
         if (!gCard || SharedDB.isHaBusho(gCard) || SharedDB.isMirrorCard(gCard.name)) return null;
         var skills = gCard.skills || [];
@@ -647,7 +961,6 @@ window.DefEngine = (function() {
         var adjRatio = getGeneralAdjutantRarityRatio(gCard.rarity);
         var p0 = parseDefSkill(s0, targetTroopData, weatherObj);
         if (!p0.isDefSkill || !p0.isPassive || p0.tMult <= 0) return null;
-        // 警護デッキに居る主将の一般武将副将は「警悟」（警護デッキセット時）スキルのみ有効
         if (isGuardMaster && !p0.isGuardDeck) return null;
 
         if (!isExactDefendedBaseSlot && p0.mustBeSameBase) return null;
@@ -673,7 +986,7 @@ window.DefEngine = (function() {
         return {
             card: gCard,
             uniqueId: gCard.uniqueId,
-            cardNo: gCard.cardNo,
+            cardNo: getNormalizedBushoNo(gCard) || gCard.cardNo,
             genTMult: tVal,
             genGMult: gVal,
             label: badge,
@@ -700,6 +1013,7 @@ window.DefEngine = (function() {
         var passiveTMult = 0, passiveGMult = 0;
         var passivePerCountry = 0, reqCountry = p0.reqCountry;
         var passiveDmgReduce = 0;
+        var activeMirrorTMult = 0, activeMirrorGMult = 0, activeMirrorPerCountry = 0;
         var activeCandidates = [];
         var isGuardCard = p0.isGuardDeck;
         var mustBeSameBaseCard = Boolean(p0.mustBeSameBase);
@@ -733,17 +1047,27 @@ window.DefEngine = (function() {
             );
 
             if (isSelfMirror) {
+                var mirT = 0, mirG = 0, mirPerC = 0;
                 if (parsed.tMult <= 0 && parsed.gMult <= 0 && parsed.perSameCountryMult <= 0 && (p0.tMult > 0 || p0.gMult > 0 || p0.perSameCountryMult > 0)) {
                     var rate = getSelfMirrorCopyRatio(s);
-                    passiveTMult += (p0.tMult / kMultSelf) * rate;
-                    passiveGMult += (p0.gMult / kMultSelf) * rate;
-                    passivePerCountry += (p0.perSameCountryMult / kMultSelf) * rate;
+                    mirT = (p0.tMult / kMultSelf) * rate;
+                    mirG = (p0.gMult / kMultSelf) * rate;
+                    mirPerC = (p0.perSameCountryMult / kMultSelf) * rate;
                 } else {
-                    passiveTMult += parsed.tMult;
-                    passiveGMult += parsed.gMult;
-                    passivePerCountry += parsed.perSameCountryMult;
+                    mirT = parsed.tMult;
+                    mirG = parsed.gMult;
+                    mirPerC = parsed.perSameCountryMult;
                 }
-                if (p0.isPassive) hasAnyPassive = true;
+                if (p0.isPassive) {
+                    hasAnyPassive = true;
+                    passiveTMult += mirT;
+                    passiveGMult += mirG;
+                    passivePerCountry += mirPerC;
+                } else {
+                    activeMirrorTMult += mirT;
+                    activeMirrorGMult += mirG;
+                    activeMirrorPerCountry += mirPerC;
+                }
                 if (p0.mustBeSameBase || parsed.mustBeSameBase) mustBeSameBaseCard = true;
                 continue;
             }
@@ -816,6 +1140,10 @@ window.DefEngine = (function() {
             }
         }
 
+        activeTMult += activeMirrorTMult;
+        activeGMult += activeMirrorGMult;
+        activePerCountry += activeMirrorPerCountry;
+
         var tMultTotal = passiveTMult + activeTMult;
         var gMultTotal = passiveGMult + activeGMult;
         var perCountryTotal = passivePerCountry + activePerCountry;
@@ -834,8 +1162,8 @@ window.DefEngine = (function() {
             activeGMult: activeGMult,
             activePerCountryMult: activePerCountry,
             activeDmgReduce: activeDmgReduce,
-            firstTMult: p0.tMult,
-            firstGMult: p0.gMult,
+            firstTMult: p0.tMult > 0 ? p0.tMult : activeTMult,
+            firstGMult: p0.gMult > 0 ? p0.gMult : activeGMult,
             perSameCountryMult: perCountryTotal,
             reqCountry: reqCountry,
             dmgReduce: dmgReduceTotal,
@@ -872,9 +1200,10 @@ window.DefEngine = (function() {
             var it = deckItems[i];
             var c = it && it.card;
             if (!c) continue;
-            var cCountry = String(c.country || '').trim();
+            var cCountry = normalizeCountryForMatch(c.country);
+            var reqNorm = normalizeCountryForMatch(reqCountry);
             var isHa = SharedDB.isHaBusho(c) || (cCountry === '覇');
-            if (isHa || cCountry === reqCountry) {
+            if (isHa || cCountry === reqNorm) {
                 cnt++;
             }
         }
@@ -1067,19 +1396,35 @@ window.DefEngine = (function() {
             });
 
             var unifiedPools = SharedDB.buildUnifiedAdjutantPools(uCards, AppCards.excludedCardIds, isReassignMode);
-            var allMirrorPool = unifiedPools.mirrorPool;
+            var rawMirrorPool = unifiedPools.mirrorPool;
             var allGeneralPool = unifiedPools.generalPool;
 
-            // サポート評価プローブ事前計算
+            var allMirrorPool = [];
+            var seenMirrorKeys = new Set();
+            rawMirrorPool.forEach(function(m) {
+                if (!m) return;
+                var mUid = String(m.uniqueId || '');
+                var mNo = getNormalizedBushoNo(m);
+                if ((mUid && seenMirrorKeys.has('ID:' + mUid)) || (mNo && seenMirrorKeys.has('NO:' + mNo))) {
+                    return;
+                }
+                if (mUid) seenMirrorKeys.add('ID:' + mUid);
+                if (mNo) seenMirrorKeys.add('NO:' + mNo);
+                allMirrorPool.push(Object.assign({}, m, {
+                    uniqueId: mUid,
+                    cardNo: mNo || String(m.cardNo || '')
+                }));
+            });
+
             var defProbeCache = Object.create(null);
             validCards.forEach(function(c) {
                 defProbeCache[c.uniqueId] = getBestWeatherForCardDef(c, targetTroopData, true);
             });
 
-            // 帝仙鏡（コスト1化）の事前割り当て
             var effectiveCostMap = Object.create(null);
             var preTeisenAssignedMap = Object.create(null);
             var usedTeisenCardIds = new Set();
+            var usedTeisenCardNos = new Set();
 
             validCards.forEach(function(c) {
                 var baseC = SharedDB.safeNum(c.originalCost !== undefined ? c.originalCost : c.cost, 4.5);
@@ -1103,6 +1448,8 @@ window.DefEngine = (function() {
                                 c.fukusho.forEach(function(fk) {
                                     if (fk && isTeisenAdjutantObject(fk)) {
                                         if (fk.uniqueId) usedTeisenCardIds.add(String(fk.uniqueId));
+                                        var fkNoT = getNormalizedBushoNo(fk);
+                                        if (fkNoT) usedTeisenCardNos.add(fkNoT);
                                     }
                                 });
                             }
@@ -1111,7 +1458,8 @@ window.DefEngine = (function() {
                 }
 
                 var unequippedTeisen = allTeisenMirrors.filter(function(m) {
-                    return !usedTeisenCardIds.has(m.uniqueId);
+                    var mNoT = getNormalizedBushoNo(m);
+                    return !usedTeisenCardIds.has(String(m.uniqueId)) && (!mNoT || !usedTeisenCardNos.has(mNoT));
                 });
 
                 if (unequippedTeisen.length > 0) {
@@ -1173,6 +1521,8 @@ window.DefEngine = (function() {
                         var tFk = null;
                         for (var ti = 0; ti < unequippedTeisen.length; ti++) {
                             var candT = unequippedTeisen[ti];
+                            if (!isAdjutantRarityAllowed(tgtCard, candT)) continue;
+                            if (!isAdjutantAllowedByNameAndNo(tgtCard, [], candT)) continue;
                             var tc = SharedDB.safeNum((candT.card && candT.card.cost) !== undefined ? candT.card.cost : candT.cost, 4.0);
                             if (tc <= maxFkC + 1e-6) {
                                 tFk = candT;
@@ -1182,7 +1532,9 @@ window.DefEngine = (function() {
                         }
                         if (tFk) {
                             preTeisenAssignedMap[tgtCard.uniqueId] = tFk;
-                            usedTeisenCardIds.add(tFk.uniqueId);
+                            usedTeisenCardIds.add(String(tFk.uniqueId));
+                            var tNoPicked = getNormalizedBushoNo(tFk);
+                            if (tNoPicked) usedTeisenCardNos.add(tNoPicked);
                             effectiveCostMap[tgtCard.uniqueId] = 1.0;
                         }
                     }
@@ -1192,25 +1544,35 @@ window.DefEngine = (function() {
             var preExistingAdjTMap = Object.create(null);
             if (!isReassignMode) {
                 validCards.forEach(function(c) {
-                    preExistingAdjTMap[c.uniqueId] = 0;
+                    preExistingAdjTMap[String(c.uniqueId)] = 0;
                     if (SharedDB.isHaBusho(c) || !Array.isArray(c.fukusho) || c.fukusho.length === 0) return;
                     var dpC = defProbeCache[c.uniqueId];
                     var evC = dpC && dpC.eval;
                     var isGuardRoleC = Boolean(evC && evC.isGuard);
-                    var kMultC = getDefKakuseiMult(c);
                     var firstTValC = SharedDB.safeNum(evC && evC.firstTMult, 0);
                     var cOrigCost = SharedDB.safeNum(c.originalCost !== undefined ? c.originalCost : c.cost, 4.5);
+                    var cCurCost = SharedDB.safeNum(effectiveCostMap[c.uniqueId] !== undefined ? effectiveCostMap[c.uniqueId] : c.cost, cOrigCost);
+                    var maxFkC = SharedDB.safeNum(c.maxFukushoCost, cCurCost);
+                    var usedExCost = 0;
+                    var placedEx = [];
 
                     c.fukusho.forEach(function(rawFk) {
-                        var inf = SharedDB.getMirrorSkillInfo(rawFk);
+                        if (!isAdjutantRarityAllowed(c, rawFk)) return;
+                        if (!isAdjutantAllowedByNameAndNo(c, placedEx, rawFk)) return;
+                        var fkCostEx = SharedDB.safeNum((rawFk.card && rawFk.card.cost) !== undefined ? rawFk.card.cost : rawFk.cost, 0);
+                        if (!canPlaceAdjutantOnMaster(cCurCost, usedExCost, maxFkC, fkCostEx)) return;
+                        usedExCost += fkCostEx;
+                        placedEx.push(rawFk);
+
+                        var inf = getMirrorInfoWithTeiren(rawFk);
                         var isTeisenFk = isTeisenAdjutantObject(rawFk);
                         if (inf || isTeisenFk) {
-                            var rate = isTeisenFk ? 100 : SharedDB.calcAdjutantEffectiveCopyRate(c, rawFk, inf);
-                            preExistingAdjTMap[c.uniqueId] += (firstTValC / kMultC) * (rate / 100);
+                            var rate = resolveAdjutantCopyRate(c, rawFk, inf);
+                            preExistingAdjTMap[String(c.uniqueId)] += firstTValC * (rate / 100);
                         } else {
                             var gCand = buildDefGeneralAdjutantCand(rawFk, targetTroopData, 'SUN', true, isGuardRoleC, cOrigCost);
                             if (gCand) {
-                                preExistingAdjTMap[c.uniqueId] += SharedDB.safeNum(gCand.genTMult, 0);
+                                preExistingAdjTMap[String(c.uniqueId)] += SharedDB.safeNum(gCand.genTMult, 0);
                             }
                         }
                     });
@@ -1231,21 +1593,21 @@ window.DefEngine = (function() {
                     : (SharedDB.safeNum(evE.passiveTMult, 0) + SharedDB.safeNum(evE.passivePerCountryMult, 0) * 4 + SharedDB.safeNum(evE.passiveDmgReduce, 0) * 15);
                 var adjEst = 0;
                 if (isReassignMode && !SharedDB.isHaBusho(c) && SharedDB.safeNum(c.maxFukushoCost, 0) > 0) {
-                    var kMultE = getDefKakuseiMult(c);
-                    var copyUnitE = SharedDB.safeNum(evE.firstTMult, 0) / kMultE;
+                    var copyUnitE = SharedDB.safeNum(evE.firstTMult, 0) > 0 ? SharedDB.safeNum(evE.firstTMult, 0) : SharedDB.safeNum(evE.tMult, 0);
                     var comboE = SharedDB.findBestAdjutantCombo(c, allMirrorPool, [], 0, {
                         baseCopyT: copyUnitE,
-                        baseCopyG: SharedDB.safeNum(evE.firstGMult, 0) / kMultE,
+                        baseCopyG: SharedDB.safeNum(evE.firstGMult, 0),
                         wTroop: troopDefWeightEst,
                         wGen: SharedDB.safeNum(c.baseDefense !== undefined ? c.baseDefense : c.defense, 1000) / 100,
                         wDef: 50,
                         generalPool: []
                     });
                     comboE.forEach(function(ch) {
-                        adjEst += copyUnitE * (SharedDB.safeNum(ch.copyRate, 0) / 100);
+                        var cRateE = resolveAdjutantCopyRate(c, ch, ch.info);
+                        adjEst += copyUnitE * (SharedDB.safeNum(cRateE, 0) / 100);
                     });
                 } else if (!isReassignMode) {
-                    adjEst = SharedDB.safeNum(preExistingAdjTMap[c.uniqueId], 0);
+                    adjEst = SharedDB.safeNum(preExistingAdjTMap[String(c.uniqueId)], 0);
                 }
                 estimatedTotalWithAdjMap[c.uniqueId] = baseVal + adjEst;
             });
@@ -1258,7 +1620,7 @@ window.DefEngine = (function() {
 
             for (var i = 0; i < validCards.length; i++) {
                 var c = validCards[i];
-                if (usedTeisenCardIds.has(c.uniqueId)) continue;
+                if (usedTeisenCardIds.has(String(c.uniqueId))) continue;
                 var bestEv = defProbeCache[c.uniqueId] || getBestWeatherForCardDef(c, targetTroopData, true);
                 var ev = bestEv.eval;
                 if (!ev || (ev.tMult <= 0 && ev.perSameCountryMult <= 0 && ev.dmgReduce <= 0)) continue;
@@ -1290,8 +1652,12 @@ window.DefEngine = (function() {
                     weather: bestEv.bestWeather
                 };
 
+                var passiveAdjEst = isReassignMode
+                    ? Math.max(0, SharedDB.safeNum(estimatedTotalWithAdjMap[c.uniqueId], pT) - pT)
+                    : SharedDB.safeNum(preExistingAdjTMap[String(c.uniqueId)], 0);
+
                 if (ev.isPassive && !ev.isGuard && (pT > 0 || pSame > 0 || pRed > 0)) {
-                    var pVal = pT + (pSame * 4) + (pRed * 15) + (!isReassignMode ? SharedDB.safeNum(preExistingAdjTMap[c.uniqueId], 0) : 0);
+                    var pVal = pT + (pSame * 4) + (pRed * 15) + passiveAdjEst;
                     nanbanPassivePool.push(Object.assign({}, baseItem, {
                         tMult: pVal,
                         rawTMult: pT,
@@ -1303,7 +1669,7 @@ window.DefEngine = (function() {
                 }
 
                 if (ev.isGuard) {
-                    var gVal = pT + (pSame * 4) + (pRed * 15) + (!isReassignMode ? SharedDB.safeNum(preExistingAdjTMap[c.uniqueId], 0) : 0);
+                    var gVal = pT + (pSame * 4) + (pRed * 15) + passiveAdjEst;
                     if (gVal > 0 || pSame > 0 || pRed > 0) {
                         var gItem = Object.assign({}, baseItem, {
                             tMult: gVal,
@@ -1318,7 +1684,7 @@ window.DefEngine = (function() {
                     }
                 } else {
                     if (ev.isPassive && (pT > 0 || pSame > 0 || pRed > 0)) {
-                        var pScore = pT + (pSame * 4) + (pRed * 15) + (!isReassignMode ? SharedDB.safeNum(preExistingAdjTMap[c.uniqueId], 0) : 0);
+                        var pScore = pT + (pSame * 4) + (pRed * 15) + passiveAdjEst;
                         var pItem = Object.assign({}, baseItem, {
                             tMult: pScore,
                             rawTMult: pT,
@@ -1357,7 +1723,7 @@ window.DefEngine = (function() {
                 var bestMap = Object.create(null);
                 for (var idx = 0; idx < pool.length; idx++) {
                     var it = pool[idx];
-                    var cNo = it.card.cardNo || it.card.uniqueId;
+                    var cNo = getNormalizedBushoNo(it.card) || String(it.card.cardNo || it.card.uniqueId);
                     if (usedNosSet && usedNosSet.has(cNo)) continue;
                     if (!bestMap[cNo] || it.tMult > bestMap[cNo].tMult) bestMap[cNo] = it;
                 }
@@ -1395,7 +1761,7 @@ window.DefEngine = (function() {
                 var sortedPurePassive = purePassiveForNanban.slice().sort(sortByNanbanValue);
                 for (var ni = 0; ni < sortedPurePassive.length && pickedNanbanTaishu.length < 5; ni++) {
                     var nIt = sortedPurePassive[ni];
-                    var nNo = nIt.card.cardNo || nIt.card.uniqueId;
+                    var nNo = getNormalizedBushoNo(nIt.card) || String(nIt.card.cardNo || nIt.card.uniqueId);
                     if (usedNos.has(nNo)) continue;
                     pickedNanbanTaishu.push(nIt);
                     usedNos.add(nNo);
@@ -1403,11 +1769,12 @@ window.DefEngine = (function() {
 
                 if (pickedNanbanTaishu.length < 5) {
                     var fallbackPoolN = activeCapablePassiveForNanban.filter(function(x) {
-                        return !usedNos.has(x.card.cardNo || x.card.uniqueId);
+                        var nNoF = getNormalizedBushoNo(x.card) || String(x.card.cardNo || x.card.uniqueId);
+                        return !usedNos.has(nNoF);
                     }).sort(sortByNanbanValue);
                     for (var ni3 = 0; ni3 < fallbackPoolN.length && pickedNanbanTaishu.length < 5; ni3++) {
                         var nIt3 = fallbackPoolN[ni3];
-                        var nNo3 = nIt3.card.cardNo || nIt3.card.uniqueId;
+                        var nNo3 = getNormalizedBushoNo(nIt3.card) || String(nIt3.card.cardNo || nIt3.card.uniqueId);
                         pickedNanbanTaishu.push(nIt3);
                         usedNos.add(nNo3);
                     }
@@ -1430,56 +1797,56 @@ window.DefEngine = (function() {
                 var kNaiseiCands = dedupByCardNo(filterNaiseiOnly(frontGlobalPool), usedNos);
                 var kNaiseiPicked = maxKyotenNaisei > 0 ? solveDeckKnapsackWithNaiseiLimits(kyotenLimit, maxKyotenNaisei, 0, kNaiseiCands) : [];
                 kNaiseiPicked.forEach(function(it) {
-                    usedNos.add(it.card.cardNo || it.card.uniqueId);
+                    usedNos.add(getNormalizedBushoNo(it.card) || String(it.card.cardNo || it.card.uniqueId));
                     kManualSlots.push(it);
                 });
                 var kUsedCost = kNaiseiPicked.reduce(function(s, x) { return s + x.effectiveCost; }, 0);
                 var kPassiveCands = dedupByCardNo(filterPassiveOnly(frontGlobalPool), usedNos);
                 var kPassivePicked = solveDeckKnapsackWithNaiseiLimits(Math.max(0, kyotenLimit - kUsedCost), 0, 0, kPassiveCands);
                 kPassivePicked.forEach(function(it) {
-                    usedNos.add(it.card.cardNo || it.card.uniqueId);
+                    usedNos.add(getNormalizedBushoNo(it.card) || String(it.card.cardNo || it.card.uniqueId));
                     pickedKPassives.push(it);
                 });
 
                 var hNaiseiCands = dedupByCardNo(filterNaiseiOnly(frontBoundPool.concat(frontGlobalPool)), usedNos);
                 var hNaiseiPicked = maxHonkyoNaisei > 0 ? solveDeckKnapsackWithNaiseiLimits(honkyoLimit, maxHonkyoNaisei, Math.min(1, maxHonkyoNaisei), hNaiseiCands) : [];
                 hNaiseiPicked.forEach(function(it) {
-                    usedNos.add(it.card.cardNo || it.card.uniqueId);
+                    usedNos.add(getNormalizedBushoNo(it.card) || String(it.card.cardNo || it.card.uniqueId));
                     hManualSlots.push(it);
                 });
                 var hUsedCost = hNaiseiPicked.reduce(function(s, x) { return s + x.effectiveCost; }, 0);
                 var hPassiveCands = dedupByCardNo(filterPassiveOnly(frontBoundPool.concat(frontGlobalPool)), usedNos);
                 var hPassivePicked = solveDeckKnapsackWithNaiseiLimits(Math.max(0, honkyoLimit - hUsedCost), 0, 0, hPassiveCands);
                 hPassivePicked.forEach(function(it) {
-                    usedNos.add(it.card.cardNo || it.card.uniqueId);
+                    usedNos.add(getNormalizedBushoNo(it.card) || String(it.card.cardNo || it.card.uniqueId));
                     pickedHPassives.push(it);
                 });
             } else {
                 var hNaiseiCands2 = dedupByCardNo(filterNaiseiOnly(frontGlobalPool), usedNos);
                 var hNaiseiPicked2 = maxHonkyoNaisei > 0 ? solveDeckKnapsackWithNaiseiLimits(honkyoLimit, maxHonkyoNaisei, 0, hNaiseiCands2) : [];
                 hNaiseiPicked2.forEach(function(it) {
-                    usedNos.add(it.card.cardNo || it.card.uniqueId);
+                    usedNos.add(getNormalizedBushoNo(it.card) || String(it.card.cardNo || it.card.uniqueId));
                     hManualSlots.push(it);
                 });
                 var hUsedCost2 = hNaiseiPicked2.reduce(function(s, x) { return s + x.effectiveCost; }, 0);
                 var hPassiveCands2 = dedupByCardNo(filterPassiveOnly(frontGlobalPool), usedNos);
                 var hPassivePicked2 = solveDeckKnapsackWithNaiseiLimits(Math.max(0, honkyoLimit - hUsedCost2), 0, 0, hPassiveCands2);
                 hPassivePicked2.forEach(function(it) {
-                    usedNos.add(it.card.cardNo || it.card.uniqueId);
+                    usedNos.add(getNormalizedBushoNo(it.card) || String(it.card.cardNo || it.card.uniqueId));
                     pickedHPassives.push(it);
                 });
 
                 var kNaiseiCands2 = dedupByCardNo(filterNaiseiOnly(frontBoundPool.concat(frontGlobalPool)), usedNos);
                 var kNaiseiPicked2 = maxKyotenNaisei > 0 ? solveDeckKnapsackWithNaiseiLimits(kyotenLimit, maxKyotenNaisei, Math.min(1, maxKyotenNaisei), kNaiseiCands2) : [];
                 kNaiseiPicked2.forEach(function(it) {
-                    usedNos.add(it.card.cardNo || it.card.uniqueId);
+                    usedNos.add(getNormalizedBushoNo(it.card) || String(it.card.cardNo || it.card.uniqueId));
                     kManualSlots.push(it);
                 });
                 var kUsedCost2 = kNaiseiPicked2.reduce(function(s, x) { return s + x.effectiveCost; }, 0);
                 var kPassiveCands2 = dedupByCardNo(filterPassiveOnly(frontBoundPool.concat(frontGlobalPool)), usedNos);
                 var kPassivePicked2 = solveDeckKnapsackWithNaiseiLimits(Math.max(0, kyotenLimit - kUsedCost2), 0, 0, kPassiveCands2);
                 kPassivePicked2.forEach(function(it) {
-                    usedNos.add(it.card.cardNo || it.card.uniqueId);
+                    usedNos.add(getNormalizedBushoNo(it.card) || String(it.card.cardNo || it.card.uniqueId));
                     pickedKPassives.push(it);
                 });
             }
@@ -1495,24 +1862,133 @@ window.DefEngine = (function() {
             pickedHPassives.sort(function(a, b) { return b.tMult - a.tMult; });
             pickedKPassives.sort(function(a, b) { return b.tMult - a.tMult; });
 
+// =====================================================================
+            // 本拠⇔拠点のコスト端数スワップ＆空き枠再充填（例: 24.5/29.5 → 25.0/29.0 にして1C武将を追加）
+            // =====================================================================
+            (function optimizeCrossDeckSwapsAndRefill() {
+                var calcDeckCost = function(manuals, passives) {
+                    return manuals.reduce(function(s, x) { return s + x.effectiveCost; }, 0) +
+                           passives.reduce(function(s, x) { return s + x.effectiveCost; }, 0);
+                };
+
+                for (var iter = 0; iter < 6; iter++) {
+                    var curHCost = calcDeckCost(hManualSlots, pickedHPassives);
+                    var curKCost = calcDeckCost(kManualSlots, pickedKPassives);
+                    var remH = honkyoLimit - curHCost;
+                    var remK = kyotenLimit - curKCost;
+
+                    // 現状の空きコストで入れられるパッシブのベースライン獲得値
+                    var hPoolBase = isHonkyoDef ? frontBoundPool.concat(frontGlobalPool) : frontGlobalPool;
+                    var kPoolBase = isHonkyoDef ? frontGlobalPool : frontBoundPool.concat(frontGlobalPool);
+                    var baseAddH = remH >= 0.5 - 1e-6 ? solveDeckKnapsackWithNaiseiLimits(remH, 0, 0, dedupByCardNo(filterPassiveOnly(hPoolBase), usedNos)) : [];
+                    var baseAddK = remK >= 0.5 - 1e-6 ? solveDeckKnapsackWithNaiseiLimits(remK, 0, 0, dedupByCardNo(filterPassiveOnly(kPoolBase), usedNos)) : [];
+                    var bestGain = baseAddH.reduce(function(s, x) { return s + x.tMult; }, 0) +
+                                   baseAddK.reduce(function(s, x) { return s + x.tMult; }, 0);
+                    var bestAction = null;
+
+                    var trySwapLists = function(listH, listK, listType) {
+                        for (var hi = 0; hi < listH.length; hi++) {
+                            var hIt = listH[hi];
+                            if (!hIt || hIt.isBound) continue;
+                            for (var ki = 0; ki < listK.length; ki++) {
+                                var kIt = listK[ki];
+                                if (!kIt || kIt.isBound) continue;
+                                var diff = kIt.effectiveCost - hIt.effectiveCost;
+                                if (Math.abs(diff) < 1e-6) continue;
+
+                                var newHCost = curHCost + diff;
+                                var newKCost = curKCost - diff;
+                                if (newHCost > honkyoLimit + 1e-6 || newKCost > kyotenLimit + 1e-6) continue;
+
+                                var newRemH = honkyoLimit - newHCost;
+                                var newRemK = kyotenLimit - newKCost;
+
+                                // 空きが大きい方から未配置パッシブを仮充填して増加分を評価
+                                var simUsed = new Set(usedNos);
+                                var addH = [], addK = [];
+                                if (newRemH >= newRemK) {
+                                    if (newRemH >= 0.5 - 1e-6) {
+                                        addH = solveDeckKnapsackWithNaiseiLimits(newRemH, 0, 0, dedupByCardNo(filterPassiveOnly(hPoolBase), simUsed));
+                                        addH.forEach(function(x) { simUsed.add(getNormalizedBushoNo(x.card) || String(x.card.cardNo || x.card.uniqueId)); });
+                                    }
+                                    if (newRemK >= 0.5 - 1e-6) {
+                                        addK = solveDeckKnapsackWithNaiseiLimits(newRemK, 0, 0, dedupByCardNo(filterPassiveOnly(kPoolBase), simUsed));
+                                    }
+                                } else {
+                                    if (newRemK >= 0.5 - 1e-6) {
+                                        addK = solveDeckKnapsackWithNaiseiLimits(newRemK, 0, 0, dedupByCardNo(filterPassiveOnly(kPoolBase), simUsed));
+                                        addK.forEach(function(x) { simUsed.add(getNormalizedBushoNo(x.card) || String(x.card.cardNo || x.card.uniqueId)); });
+                                    }
+                                    if (newRemH >= 0.5 - 1e-6) {
+                                        addH = solveDeckKnapsackWithNaiseiLimits(newRemH, 0, 0, dedupByCardNo(filterPassiveOnly(hPoolBase), simUsed));
+                                    }
+                                }
+
+                                var gain = addH.reduce(function(s, x) { return s + x.tMult; }, 0) +
+                                           addK.reduce(function(s, x) { return s + x.tMult; }, 0);
+                                if (gain > bestGain + 1e-6) {
+                                    bestGain = gain;
+                                    bestAction = { type: listType, hi: hi, ki: ki, addH: addH, addK: addK };
+                                }
+                            }
+                        }
+                    };
+
+                    trySwapLists(hManualSlots, kManualSlots, 'MANUAL');
+                    trySwapLists(pickedHPassives, pickedKPassives, 'PASSIVE');
+
+                    if (!bestAction) break;
+
+                    if (bestAction.type === 'MANUAL') {
+                        var tmpM = hManualSlots[bestAction.hi];
+                        hManualSlots[bestAction.hi] = kManualSlots[bestAction.ki];
+                        kManualSlots[bestAction.ki] = tmpM;
+                    } else {
+                        var tmpP = pickedHPassives[bestAction.hi];
+                        pickedHPassives[bestAction.hi] = pickedKPassives[bestAction.ki];
+                        pickedKPassives[bestAction.ki] = tmpP;
+                    }
+
+                    bestAction.addH.forEach(function(x) {
+                        usedNos.add(getNormalizedBushoNo(x.card) || String(x.card.cardNo || x.card.uniqueId));
+                        pickedHPassives.push(x);
+                    });
+                    bestAction.addK.forEach(function(x) {
+                        usedNos.add(getNormalizedBushoNo(x.card) || String(x.card.cardNo || x.card.uniqueId));
+                        pickedKPassives.push(x);
+                    });
+                }
+
+                hManualSlots.sort(function(a, b) {
+                    if (a.isBound !== b.isBound) return a.isBound ? -1 : 1;
+                    return b.tMult - a.tMult;
+                });
+                kManualSlots.sort(function(a, b) {
+                    if (a.isBound !== b.isBound) return a.isBound ? -1 : 1;
+                    return b.tMult - a.tMult;
+                });
+                pickedHPassives.sort(function(a, b) { return b.tMult - a.tMult; });
+                pickedKPassives.sort(function(a, b) { return b.tMult - a.tMult; });
+            })();
+
             var pickedHGuards = [];
             var pickedKGuards = [];
             if (isHonkyoDef) {
                 var hgPool = dedupByCardNo(guardBoundPool.concat(guardGlobalPool), usedNos);
                 pickedHGuards = SharedDB.solveKnapsackDP(honkyoLimit, hgPool).picked;
-                pickedHGuards.forEach(function(g) { usedNos.add(g.card.cardNo || g.card.uniqueId); });
+                pickedHGuards.forEach(function(g) { usedNos.add(getNormalizedBushoNo(g.card) || String(g.card.cardNo || g.card.uniqueId)); });
 
                 var kgPool = dedupByCardNo(guardGlobalPool, usedNos);
                 pickedKGuards = SharedDB.solveKnapsackDP(kyotenLimit, kgPool).picked;
-                pickedKGuards.forEach(function(g) { usedNos.add(g.card.cardNo || g.card.uniqueId); });
+                pickedKGuards.forEach(function(g) { usedNos.add(getNormalizedBushoNo(g.card) || String(g.card.cardNo || g.card.uniqueId)); });
             } else {
                 var kgPool2 = dedupByCardNo(guardBoundPool.concat(guardGlobalPool), usedNos);
                 pickedKGuards = SharedDB.solveKnapsackDP(kyotenLimit, kgPool2).picked;
-                pickedKGuards.forEach(function(g) { usedNos.add(g.card.cardNo || g.card.uniqueId); });
+                pickedKGuards.forEach(function(g) { usedNos.add(getNormalizedBushoNo(g.card) || String(g.card.cardNo || g.card.uniqueId)); });
 
                 var hgPool2 = dedupByCardNo(guardGlobalPool, usedNos);
                 pickedHGuards = SharedDB.solveKnapsackDP(honkyoLimit, hgPool2).picked;
-                pickedHGuards.forEach(function(g) { usedNos.add(g.card.cardNo || g.card.uniqueId); });
+                pickedHGuards.forEach(function(g) { usedNos.add(getNormalizedBushoNo(g.card) || String(g.card.cardNo || g.card.uniqueId)); });
             }
 
             var activeSlots = {};
@@ -1532,7 +2008,7 @@ window.DefEngine = (function() {
                 var reEv = evaluateCardDef(it.card, targetTroopData, curW, true);
                 it.rawTMult = reEv.activeTMult;
                 it.rawGMult = reEv.activeGMult;
-                it.firstTMult = reEv.firstTMult;
+                it.firstTMult = reEv.firstTMult > 0 ? reEv.firstTMult : reEv.activeTMult;
                 it.firstGMult = reEv.firstGMult;
                 it.perSameCountryMult = reEv.activePerCountryMult;
                 it.reqCountry = reEv.reqCountry;
@@ -1561,25 +2037,28 @@ window.DefEngine = (function() {
             var allDeckUsedIds = new Set();
             var allDeckUsedNos = new Set();
             allSelectedItems.forEach(function(x) {
-                allDeckUsedIds.add(x.card.uniqueId);
-                allDeckUsedNos.add(x.card.cardNo || x.card.uniqueId);
+                allDeckUsedIds.add(String(x.card.uniqueId));
+                var xNo = getNormalizedBushoNo(x.card);
+                if (xNo) allDeckUsedNos.add(xNo);
             });
 
             var masterList = [];
             allSelectedItems.forEach(function(it) {
-                if (it.card && !SharedDB.isHaBusho(it.card) && SharedDB.safeNum(it.card.maxFukushoCost, 0) > 0) {
-                    var kMult = getDefKakuseiMult(it.card);
+                if (it.card && SharedDB.safeNum(it.card.maxFukushoCost, 0) > 0) {
                     var rWeight = (SharedDB.RARITY_ORDER[String(it.card.rarity || 'SL').toUpperCase()] || 1) * 10000000;
                     var itOrigC = SharedDB.safeNum(it.card.originalCost !== undefined ? it.card.originalCost : it.card.cost, 4.5);
+                    var itCurC = SharedDB.safeNum(effectiveCostMap[it.card.uniqueId] !== undefined ? effectiveCostMap[it.card.uniqueId] : it.card.cost, itOrigC);
+                    var copyUnit = getMasterCopyUnitValue(it.card, it);
                     masterList.push({
                         card: it.card,
+                        currentMasterCost: itCurC,
                         targetMasterCost: itOrigC,
                         isExactDefendedBaseSlot: Boolean(it.isExactDefendedBaseSlot),
                         isGuardMaster: Boolean(it.isGuardMaster),
                         maxCost: SharedDB.safeNum(it.card.maxFukushoCost, 4.5),
-                        baseCopyTVal: SharedDB.safeNum(it.firstTMult, 0) / kMult,
-                        baseCopyGVal: SharedDB.safeNum(it.firstGMult, 0) / kMult,
-                        priority: rWeight + SharedDB.safeNum(it.firstTMult, 0) * 1000 + SharedDB.safeNum(it.firstGMult, 0) * 10
+                        baseCopyTVal: copyUnit,
+                        baseCopyGVal: SharedDB.safeNum(it.firstGMult, 0),
+                        priority: rWeight + SharedDB.safeNum(it.rawTMult, 0) * 1000 + SharedDB.safeNum(it.firstGMult, 0) * 10
                     });
                 }
             });
@@ -1590,27 +2069,34 @@ window.DefEngine = (function() {
 
             masterList.forEach(function(master) {
                 var mCard = master.card;
-                adjutantAddedTroopBuffMap[mCard.uniqueId] = 0;
-                adjutantAddedGenBuffMap[mCard.uniqueId] = 0;
-                usedAdjutantCostMap[mCard.uniqueId] = 0;
+                var mKey = String(mCard.uniqueId);
+                adjutantAddedTroopBuffMap[mKey] = 0;
+                adjutantAddedGenBuffMap[mKey] = 0;
+                usedAdjutantCostMap[mKey] = 0;
                 var existing = [];
                 if ((defAdjutantMode === 'CURRENT' || defAdjutantMode === 'FILL_EMPTY') && Array.isArray(mCard.fukusho)) {
                     mCard.fukusho.forEach(function(rawFk) {
-                        var inf = SharedDB.getMirrorSkillInfo(rawFk);
+                        if (!isAdjutantRarityAllowed(mCard, rawFk)) return;
+                        if (!isAdjutantAllowedByNameAndNo(mCard, existing, rawFk)) return;
+                        var fkCostEx = SharedDB.safeNum((rawFk.card && rawFk.card.cost) !== undefined ? rawFk.card.cost : rawFk.cost, 0);
+                        if (!canPlaceAdjutantOnMaster(master.currentMasterCost, usedAdjutantCostMap[mKey], master.maxCost, fkCostEx)) return;
+
+                        var inf = getMirrorInfoWithTeiren(rawFk);
                         var isTeisenFk = isTeisenAdjutantObject(rawFk);
                         var st = SharedDB.getAdjutantStatusEffect(rawFk, inf);
-                        var fkCost = SharedDB.safeNum(rawFk.cost, 0);
-                        usedAdjutantCostMap[mCard.uniqueId] += fkCost;
+                        usedAdjutantCostMap[mKey] += fkCostEx;
                         totalDefenderAdjDefBonus += st.defBonus;
 
+                        var fkId = String(rawFk.uniqueId || rawFk.id || '');
+                        var fkNo = getNormalizedBushoNo(rawFk);
+                        if (fkId) usedMirrorIds.add(fkId);
+                        if (fkNo) usedMirrorNos.add(fkNo);
+
                         if (inf || isTeisenFk) {
-                            var rate = isTeisenFk ? 100 : SharedDB.calcAdjutantEffectiveCopyRate(mCard, rawFk, inf);
-                            var fkId = String(rawFk.uniqueId || rawFk.id || rawFk.cardNo || '');
-                            var fkNo = String(rawFk.cardNo || fkId);
-                            if (fkId) usedMirrorIds.add(fkId);
-                            if (fkNo) usedMirrorNos.add(fkNo);
-                            var lbl = isTeisenFk ? ((st.isGo ? '[護]' : st.isBu ? '[武]' : '') + '帝仙鏡 100% [主将C1化]') : formatMirrorLabelWithCost(inf, rate);
+                            var rate = resolveAdjutantCopyRate(mCard, rawFk, inf);
+                            var lbl = isTeisenFk ? ((st.isGo ? '[護]' : st.isBu ? '[武]' : '') + '帝仙鏡 ' + rate + '% [主将C1化]') : formatMirrorLabelWithCost(inf, rate);
                             existing.push(Object.assign({}, rawFk, {
+                                cardNo: fkNo || String(rawFk.cardNo || ''),
                                 copyRate: rate,
                                 label: lbl
                             }));
@@ -1618,106 +2104,128 @@ window.DefEngine = (function() {
                             var addG = master.baseCopyGVal * (rate / 100);
                             additionalAdjutantTroopBuff += addT;
                             additionalAdjutantGenBuff += addG;
-                            adjutantAddedTroopBuffMap[mCard.uniqueId] += addT;
-                            adjutantAddedGenBuffMap[mCard.uniqueId] += addG;
+                            adjutantAddedTroopBuffMap[mKey] += addT;
+                            adjutantAddedGenBuffMap[mKey] += addG;
                         } else {
                             var gCandEx = buildDefGeneralAdjutantCand(rawFk, targetTroopData, 'SUN', master.isExactDefendedBaseSlot, master.isGuardMaster, master.targetMasterCost);
                             if (gCandEx) {
-                                var fkId2 = String(rawFk.uniqueId || rawFk.id || rawFk.cardNo || '');
-                                var fkNo2 = String(rawFk.cardNo || fkId2);
-                                if (fkId2) usedMirrorIds.add(fkId2);
-                                if (fkNo2) usedMirrorNos.add(fkNo2);
-                                existing.push(Object.assign({}, rawFk, { label: gCandEx.label }));
+                                existing.push(Object.assign({}, rawFk, { cardNo: fkNo || String(rawFk.cardNo || ''), label: gCandEx.label }));
                                 additionalAdjutantTroopBuff += gCandEx.genTMult;
                                 additionalAdjutantGenBuff += gCandEx.genGMult;
-                                adjutantAddedTroopBuffMap[mCard.uniqueId] += gCandEx.genTMult;
-                                adjutantAddedGenBuffMap[mCard.uniqueId] += gCandEx.genGMult;
+                                adjutantAddedTroopBuffMap[mKey] += gCandEx.genTMult;
+                                adjutantAddedGenBuffMap[mKey] += gCandEx.genGMult;
                             } else {
                                 existing.push(Object.assign({}, rawFk, {
+                                    cardNo: fkNo || String(rawFk.cardNo || ''),
                                     label: rawFk.label || ((st.isBu ? '[武]' : st.isGo ? '[護]' : st.isEi ? '[鋭]' : '') + '一般副将')
                                 }));
                             }
                         }
                     });
                 }
-                if (assignedAdjutantsMap) assignedAdjutantsMap[mCard.uniqueId] = existing;
+                if (assignedAdjutantsMap) assignedAdjutantsMap[mKey] = existing;
             });
 
             if (defAdjutantMode !== 'CURRENT') {
                 var availableMirrors = allMirrorPool.filter(function(m) {
-                    return !allDeckUsedIds.has(m.uniqueId) && !allDeckUsedNos.has(m.cardNo) && !usedTeisenCardIds.has(m.uniqueId);
+                    var mUidF = String(m.uniqueId || '');
+                    var mNoF = getNormalizedBushoNo(m);
+                    return (!mUidF || !allDeckUsedIds.has(mUidF)) &&
+                           (!mNoF || !allDeckUsedNos.has(mNoF)) &&
+                           (!mUidF || !usedTeisenCardIds.has(mUidF)) &&
+                           (!mNoF || !usedTeisenCardNos.has(mNoF));
                 });
                 var availableGeneralPool = allGeneralPool.filter(function(gc) {
-                    return !allDeckUsedIds.has(gc.uniqueId) &&
-                           !allDeckUsedNos.has(gc.cardNo || gc.uniqueId) &&
-                           !usedTeisenCardIds.has(gc.uniqueId);
+                    var gUidF = String(gc.uniqueId || '');
+                    var gNoF = getNormalizedBushoNo(gc);
+                    return (!gUidF || !allDeckUsedIds.has(gUidF)) &&
+                           (!gNoF || !allDeckUsedNos.has(gNoF)) &&
+                           (!gUidF || !usedTeisenCardIds.has(gUidF)) &&
+                           (!gNoF || !usedTeisenCardNos.has(gNoF));
                 });
-
-                var troopDefWeight = Math.max(1000, (targetTroopData.defense * Math.max(1, troopCount)) / 100);
 
                 masterList.forEach(function(master) {
                     var mCard = master.card;
+                    var mKey = String(mCard.uniqueId);
                     var mRarity = String(mCard.rarity || 'SL').toUpperCase();
                     var maxSlots = mRarity === 'SL' ? 2 : 1;
-                    var currentAssigned = assignedAdjutantsMap[mCard.uniqueId];
+                    var currentAssigned = assignedAdjutantsMap[mKey];
 
                     if (preTeisenAssignedMap[mCard.uniqueId] && currentAssigned.length < maxSlots) {
                         var tWrapper = preTeisenAssignedMap[mCard.uniqueId];
                         var tCard = tWrapper.card || tWrapper;
-                        var tCost = SharedDB.safeNum(tCard.cost, 4.0);
-                        if (usedAdjutantCostMap[mCard.uniqueId] + tCost <= master.maxCost + 1e-6) {
-                            var tSt = SharedDB.getAdjutantStatusEffect(tCard, { type: 'senkyo', rarity: 'SL', rate: 100 });
-                            usedAdjutantCostMap[mCard.uniqueId] += tCost;
-                            totalDefenderAdjDefBonus += tSt.defBonus;
+                        var tNoChk = getNormalizedBushoNo(tWrapper) || getNormalizedBushoNo(tCard);
+                        if (isAdjutantRarityAllowed(mCard, tCard) &&
+                            isAdjutantAllowedByNameAndNo(mCard, currentAssigned, tCard) &&
+                            (!tNoChk || !usedMirrorNos.has(tNoChk))) {
+                            var tCost = SharedDB.safeNum(tCard.cost, 4.0);
+                            if (canPlaceAdjutantOnMaster(master.currentMasterCost, usedAdjutantCostMap[mKey], master.maxCost, tCost)) {
+                                var tRate = resolveAdjutantCopyRate(mCard, tCard, { type: 'teiren', label: '帝錬鏡', rate: 100 });
+                                var tSt = SharedDB.getAdjutantStatusEffect(tCard, { type: 'senkyo', rarity: 'SL', rate: 100 });
+                                usedAdjutantCostMap[mKey] += tCost;
+                                totalDefenderAdjDefBonus += tSt.defBonus;
+                                if (tWrapper.uniqueId) usedMirrorIds.add(String(tWrapper.uniqueId));
+                                if (tNoChk) usedMirrorNos.add(tNoChk);
 
-                            currentAssigned.push({
-                                name: tCard.name || '副将の帝仙鏡',
-                                cardNo: tCard.cardNo || '',
-                                imageSrc: tCard.imageSrc || (tCard.cardNo ? 'https://3gokushi.jp/img/card/card_' + tCard.cardNo + '.jpg' : ''),
-                                rarity: 'SL',
-                                cost: tCost,
-                                baseDefense: SharedDB.safeNum(tCard.baseDefense, 0),
-                                label: (tSt.isGo ? '[護]' : tSt.isBu ? '[武]' : '') + '帝仙鏡 100% [主将C1化]',
-                                copyRate: 100,
-                                uniqueId: tWrapper.uniqueId,
-                                info: { type: 'senkyo', rate: 100 }
-                            });
-                            var addTT = master.baseCopyTVal * 1.0;
-                            var addGT = master.baseCopyGVal * 1.0;
-                            additionalAdjutantTroopBuff += addTT;
-                            additionalAdjutantGenBuff += addGT;
-                            adjutantAddedTroopBuffMap[mCard.uniqueId] += addTT;
-                            adjutantAddedGenBuffMap[mCard.uniqueId] += addGT;
+                                currentAssigned.push({
+                                    name: tCard.name || '副将の帝仙鏡',
+                                    cardNo: tNoChk || String(tCard.cardNo || ''),
+                                    imageSrc: tCard.imageSrc || (tCard.cardNo ? 'https://3gokushi.jp/img/card/card_' + tCard.cardNo + '.jpg' : ''),
+                                    rarity: tCard.rarity || 'SL',
+                                    cost: tCost,
+                                    baseDefense: SharedDB.safeNum(tCard.baseDefense, 0),
+                                    label: (tSt.isGo ? '[護]' : tSt.isBu ? '[武]' : '') + '帝仙鏡 ' + tRate + '% [主将C1化]',
+                                    copyRate: tRate,
+                                    uniqueId: tWrapper.uniqueId,
+                                    info: { type: 'senkyo', rate: tRate }
+                                });
+                                var addTT = master.baseCopyTVal * (tRate / 100);
+                                var addGT = master.baseCopyGVal * (tRate / 100);
+                                additionalAdjutantTroopBuff += addTT;
+                                additionalAdjutantGenBuff += addGT;
+                                adjutantAddedTroopBuffMap[mKey] += addTT;
+                                adjutantAddedGenBuffMap[mKey] += addGT;
+                            }
                         }
                     }
 
                     if (currentAssigned.length >= maxSlots) return;
 
                     var unusedForMaster = availableMirrors.filter(function(fk) {
-                        return !usedMirrorIds.has(fk.uniqueId) && !usedMirrorNos.has(fk.cardNo);
+                        var fkId = String(fk.uniqueId || '');
+                        var fkNo = getNormalizedBushoNo(fk);
+                        return (!fkId || !usedMirrorIds.has(fkId)) && (!fkNo || !usedMirrorNos.has(fkNo));
                     });
+
                     var validGenCands = [];
                     for (var gi = 0; gi < availableGeneralPool.length; gi++) {
                         var gc = availableGeneralPool[gi];
-                        var gcNo = gc.cardNo || gc.uniqueId;
-                        if (usedMirrorIds.has(gc.uniqueId) || usedMirrorNos.has(gcNo)) continue;
+                        var gcId = String(gc.uniqueId || '');
+                        var gcNo = getNormalizedBushoNo(gc);
+                        if (!isAdjutantRarityAllowed(mCard, gc)) continue;
+                        if ((gcId && usedMirrorIds.has(gcId)) || (gcNo && usedMirrorNos.has(gcNo))) continue;
                         var gCand = buildDefGeneralAdjutantCand(gc, targetTroopData, 'SUN', master.isExactDefendedBaseSlot, master.isGuardMaster, master.targetMasterCost);
                         if (gCand) validGenCands.push(gCand);
                     }
 
-                    var bestCombo = SharedDB.findBestAdjutantCombo(mCard, unusedForMaster, currentAssigned, usedAdjutantCostMap[mCard.uniqueId], {
-                        baseCopyT: master.baseCopyTVal,
-                        baseCopyG: master.baseCopyGVal,
-                        wTroop: troopDefWeight,
-                        wGen: SharedDB.safeNum(mCard.baseDefense !== undefined ? mCard.baseDefense : mCard.defense, 1000) / 100,
-                        wDef: 50,
-                        generalPool: validGenCands
-                    });
+                    var chosenList = selectBestAdjutantsForMaster(
+                        master,
+                        currentAssigned,
+                        usedAdjutantCostMap[mKey],
+                        unusedForMaster,
+                        validGenCands,
+                        usedMirrorIds,
+                        usedMirrorNos
+                    );
 
-                    bestCombo.forEach(function(chosenFk) {
-                        usedMirrorIds.add(chosenFk.uniqueId);
-                        usedMirrorNos.add(chosenFk.cardNo);
-                        usedAdjutantCostMap[mCard.uniqueId] += chosenFk.cost;
+                    chosenList.forEach(function(chosenFk) {
+                        var chId = String(chosenFk.uniqueId || '');
+                        var chNo = getNormalizedBushoNo(chosenFk);
+                        if (chNo && usedMirrorNos.has(chNo)) return;
+                        if (chId) usedMirrorIds.add(chId);
+                        if (chNo) usedMirrorNos.add(chNo);
+                        var chCost = SharedDB.safeNum((chosenFk.card && chosenFk.card.cost) !== undefined ? chosenFk.card.cost : chosenFk.cost, 0);
+                        usedAdjutantCostMap[mKey] += chCost;
                         totalDefenderAdjDefBonus += SharedDB.safeNum(chosenFk.defBonus, 0);
                         currentAssigned.push(chosenFk);
                         if (chosenFk.isGeneralSkill && chosenFk.genStats) {
@@ -1725,15 +2233,16 @@ window.DefEngine = (function() {
                             var gG = SharedDB.safeNum(chosenFk.genStats.defG, 0);
                             additionalAdjutantTroopBuff += gT;
                             additionalAdjutantGenBuff += gG;
-                            adjutantAddedTroopBuffMap[mCard.uniqueId] += gT;
-                            adjutantAddedGenBuffMap[mCard.uniqueId] += gG;
+                            adjutantAddedTroopBuffMap[mKey] += gT;
+                            adjutantAddedGenBuffMap[mKey] += gG;
                         } else {
-                            var addT = master.baseCopyTVal * (chosenFk.copyRate / 100);
-                            var addG = master.baseCopyGVal * (chosenFk.copyRate / 100);
+                            var ratePct = resolveAdjutantCopyRate(mCard, chosenFk, chosenFk.info);
+                            var addT = master.baseCopyTVal * (ratePct / 100);
+                            var addG = master.baseCopyGVal * (ratePct / 100);
                             additionalAdjutantTroopBuff += addT;
                             additionalAdjutantGenBuff += addG;
-                            adjutantAddedTroopBuffMap[mCard.uniqueId] += addT;
-                            adjutantAddedGenBuffMap[mCard.uniqueId] += addG;
+                            adjutantAddedTroopBuffMap[mKey] += addT;
+                            adjutantAddedGenBuffMap[mKey] += addG;
                         }
                     });
                 });
@@ -1761,7 +2270,7 @@ window.DefEngine = (function() {
                 var sum = 0;
                 if (!Array.isArray(list)) return sum;
                 list.forEach(function(pIt) {
-                    var pAdjT = (adjutantAddedTroopBuffMap && adjutantAddedTroopBuffMap[pIt.card.uniqueId]) || 0;
+                    var pAdjT = (adjutantAddedTroopBuffMap && adjutantAddedTroopBuffMap[String(pIt.card.uniqueId)]) || 0;
                     var pSameBonus = (pIt.perSameCountryMult > 0 && pIt.reqCountry)
                         ? pIt.perSameCountryMult * countMatchingCountryCards(targetDeckItems, pIt.reqCountry)
                         : 0;
@@ -1850,7 +2359,7 @@ window.DefEngine = (function() {
             render(setup);
             var modeTag = isNanbanMode ? ("南蛮モード・太守" + pickedNanbanTaishu.length + "枠 / パッシブ合計+" + SharedDB.formatBuffNum(nanbanPassiveTotal) + "% / 節約" + nanbanSavedCost.toFixed(1) + "C") : "通常防衛モード";
             var elevTag = defElevation === 'HIGHLAND' ? '高地×1.2' : '通常×1.0';
-            AppCards.setStatusLog("兵士防御最適化完了 (Ver. 2.10e / " + elevTag + " / " + modeTag + "): トータル防御力 " + finalTotalDefense.toLocaleString());
+            AppCards.setStatusLog("兵士防御最適化完了 (Ver. 2.10m / " + elevTag + " / " + modeTag + "): トータル防御力 " + finalTotalDefense.toLocaleString());
         } catch (err) {
             console.error("DefEngine.run Error:", err);
             AppCards.setStatusLog("兵士防御計算エラー: " + err.message, true);
@@ -1905,8 +2414,8 @@ window.DefEngine = (function() {
 
             var cardContent = '';
             if (item) {
-                var adjList = setup.assignedAdjutantsMap ? setup.assignedAdjutantsMap[item.card.uniqueId] : null;
-                var adjAddedT = (setup.adjutantAddedTroopBuffMap && setup.adjutantAddedTroopBuffMap[item.card.uniqueId]) || 0;
+                var adjList = setup.assignedAdjutantsMap ? setup.assignedAdjutantsMap[String(item.card.uniqueId)] : null;
+                var adjAddedT = (setup.adjutantAddedTroopBuffMap && setup.adjutantAddedTroopBuffMap[String(item.card.uniqueId)]) || 0;
                 var totalSlotBuff = SharedDB.safeNum(item.rawTMult, 0) + adjAddedT;
                 var scopeBadge = item.isBound
                     ? '<div class="absolute -top-2 left-0 bg-red-600 border border-red-400 text-white text-[8px] px-1 rounded-full shadow-md z-30 font-bold pointer-events-none">その拠点のみ</div>'
@@ -1943,8 +2452,8 @@ window.DefEngine = (function() {
         var renderCardListHTML = function(list, isGuard) {
             if (!Array.isArray(list) || list.length === 0) return '<div class="text-xs text-gray-500 p-2 border border-dashed border-gray-800 rounded text-center col-span-full">該当なし</div>';
             return list.map(function(s) {
-                var adjList = setup.assignedAdjutantsMap ? setup.assignedAdjutantsMap[s.card.uniqueId] : null;
-                var adjAddedT = (setup.adjutantAddedTroopBuffMap && setup.adjutantAddedTroopBuffMap[s.card.uniqueId]) || 0;
+                var adjList = setup.assignedAdjutantsMap ? setup.assignedAdjutantsMap[String(s.card.uniqueId)] : null;
+                var adjAddedT = (setup.adjutantAddedTroopBuffMap && setup.adjutantAddedTroopBuffMap[String(s.card.uniqueId)]) || 0;
                 var dispT = SharedDB.safeNum(s.rawTMult, 0) + adjAddedT;
                 var badgeStr = '防+' + SharedDB.formatBuffNum(dispT) + '% ' + (isGuard ? '(警護)' : '(自動)');
 
@@ -1987,8 +2496,8 @@ window.DefEngine = (function() {
             for (var ti = 0; ti < 5; ti++) {
                 var tItem = setup.pickedNanbanTaishu[ti];
                 if (tItem) {
-                    var tAdjList = setup.assignedAdjutantsMap ? setup.assignedAdjutantsMap[tItem.card.uniqueId] : null;
-                    var tAdjAddedT = (setup.adjutantAddedTroopBuffMap && setup.adjutantAddedTroopBuffMap[tItem.card.uniqueId]) || 0;
+                    var tAdjList = setup.assignedAdjutantsMap ? setup.assignedAdjutantsMap[String(tItem.card.uniqueId)] : null;
+                    var tAdjAddedT = (setup.adjutantAddedTroopBuffMap && setup.adjutantAddedTroopBuffMap[String(tItem.card.uniqueId)]) || 0;
                     var tDispT = SharedDB.safeNum(tItem.rawTMult, 0) + tAdjAddedT;
                     var tBadge = '防+' + SharedDB.formatBuffNum(tDispT) + '% (太守)';
 
@@ -2072,7 +2581,7 @@ window.DefEngine = (function() {
                     <div class="lg:col-span-6 flex flex-col justify-between">
                         <div>
                             <div class="flex flex-wrap items-center gap-1.5 mb-2">
-                                <span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">兵士防御計算結果 (Ver. 2.10e)</span>
+                                <span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">兵士防御計算結果 (Ver. 2.10m)</span>
                                 <span class="bg-gray-800 border border-gray-600 text-amber-300 text-[10px] font-bold px-2 py-0.5 rounded">有効内政枠: 本拠${setup.maxHonkyoNaisei} + 拠点${setup.maxKyotenNaisei}</span>
                                 ${extraBadges}
                                 <h3 class="text-lg font-bold text-white ml-1">【防衛拠点: <span class="${baseColor}">${baseLabel}</span>】</h3>
