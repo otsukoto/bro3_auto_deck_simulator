@@ -1,6 +1,6 @@
 // ========================================================
-// 【共通データ・最適化基盤】js/shared-database.js (Ver. 2.09)
-// 役割：兵科・レアリティ定義、兵科限定バフ判定(isGeneralCompatibleWithSkillText)、覚醒スキル対象・倍率解析(getAwakeningInfo)、重複ゼロ保証副将プール構築、ナップサックDP、副将コンボ最適化、檄令＆覇超覇(supremacyLevel)補正対応
+// 【共通データ・最適化基盤】js/shared-database.js (Ver. 2.10)
+// 役割：兵科・レアリティ定義、兵科限定バフ判定(isGeneralCompatibleWithSkillText)、覚醒スキル対象・倍率解析(getAwakeningInfo)、重複ゼロ保証副将プール構築、副将の同一No禁止＆主将同名禁止＆同一主将への同名副将重複配置禁止(呂布に呂布NG・呂布と張遼OK・No1000劉備とNo1001劉備の同時配置NG)、ナップサックDP、副将コンボ最適化、檄令＆覇超覇(supremacyLevel)補正対応
 // ========================================================
 window.SharedDB = (function() {
     var GEKIREI_TABLES = {
@@ -33,20 +33,18 @@ window.SharedDB = (function() {
         }
     };
 
-    // 檄令スキルレベル別効果倍率（LV10 = 1.00）
     var GEKIREI_LV_RATES = {
         'RYUJIN': { 1: 0.58, 2: 0.61, 3: 0.64, 4: 0.67, 5: 0.71, 6: 0.75, 7: 0.79, 8: 0.86, 9: 0.93, 10: 1.00 },
         'TENTEI': { 1: 0.50, 2: 0.5416, 3: 0.5833, 4: 0.625, 5: 0.6666, 6: 0.7083, 7: 0.75, 8: 0.8333, 9: 0.9166, 10: 1.00 },
         'KISHIN': { 1: 0.70, 2: 0.7125, 3: 0.725, 4: 0.7375, 5: 0.7625, 6: 0.7875, 7: 0.8125, 8: 0.875, 9: 0.9375, 10: 1.00 }
     };
 
-    // 覇武将の超覇(+5時点)最大上昇率（+1ごとに1/5ずつ増加）
     var CHOUHA_MAX_RATES = {
-        'SL': 0.30,   // +30% (+6% per level)
-        'L':  0.20,   // +20% (+4% per level)
-        'UR': 0.125,  // +12.5% (+2.5% per level)
-        'SR': 0.10,   // +10% (+2% per level)
-        'R':  0.075   // +7.5% (+1.5% per level)
+        'SL': 0.30,
+        'L':  0.20,
+        'UR': 0.125,
+        'SR': 0.10,
+        'R':  0.075
     };
 
     function getSupremacyMultiplier(card) {
@@ -235,8 +233,6 @@ window.SharedDB = (function() {
         { key: 'HAMMER', words: ['錘兵科', '錘兵', '大錘兵', '大錘'] }
     ];
 
-    // スキルテキストの武将対象が指定兵科（targetSoldierKey: 'DOUBLE', 'CAV' 等）に適合するか判定
-    // 例：「(斥候騎兵を除く)騎兵科の兵士・武将の攻撃力10440%」は CAV のみに適合し DOUBLE には不適合
     function isGeneralCompatibleWithSkillText(normDesc, targetSoldierKey) {
         if (!targetSoldierKey || !normDesc) return true;
         var cleaned = String(normDesc)
@@ -377,21 +373,32 @@ window.SharedDB = (function() {
         return n.indexOf("水鏡") !== -1 || n.indexOf("水鏡娘") !== -1 || n.indexOf("南華老仙") !== -1 || n.indexOf("鑑") !== -1 || n.indexOf("鏡") !== -1;
     }
 
-    function getGeneralCoreNames(name) {
-        var clean = String(name || '').replace(/^(SL|L|UR|SR|R|UC|C|覇)\s*/i, '').trim();
-        clean = clean.replace(/(\(|\[|【).*?(\)|\]|】)/g, '').trim();
-        var parts = clean.split(/[×・\s]+/);
-        return parts.map(function(p) { return String(p).trim(); }).filter(function(p) { return p.length > 0; });
+    function getExactNameKey(name) {
+        return String(name || '').replace(/^(?:SL|L|UR|SR|R|UC|C|覇)\s*/i, '').replace(/\s+/g, '').trim();
     }
 
-    // =========================================================================
-    // 【檄令ボーナス算出関数】
-    // 引数：
-    //   skill              : スキルオブジェクト
-    //   holderCardOrRarity : 檄令所持カードオブジェクト（または後方互換のレアリティ文字列）
-    //   masterCost         : 受け手主将（エース）のコスト（1.0〜4.5）
-    //   targetMasterRarity : 受け手主将（エース）のレアリティ（省略時は 'SL'）
-    // =========================================================================
+    function getExactNoKey(obj) {
+        if (!obj || typeof obj !== 'object') return '';
+        var c = obj.card || obj;
+        var raw = String(c.cardNo || c.card_no || obj.cardNo || obj.card_no || '').replace(/[^0-9]/g, '').trim();
+        if (!raw && (c.imageSrc || obj.imageSrc)) {
+            var mImg = String(c.imageSrc || obj.imageSrc).match(/\/([0-9]+)_/);
+            if (mImg) raw = mImg[1];
+        }
+        return raw;
+    }
+
+    function getGeneralCoreNames(name) {
+        var exact = getExactNameKey(name);
+        return exact ? [exact] : [];
+    }
+
+    function normalizeCountryKey(cVal) {
+        var s = String(cVal || '').trim();
+        if (s === '群' || s === '群雄') return '他';
+        return s;
+    }
+
     function getGekireiBonus(skill, holderCardOrRarity, masterCost, targetMasterRarity) {
         var name = String((skill && skill.name) || '');
         var desc = String((skill && skill.description) || '');
@@ -400,11 +407,6 @@ window.SharedDB = (function() {
             return { bonus: 0, series: null };
         }
 
-        // 1. 檄令シリーズ判定
-        //    - 天帝系: 天帝檄令
-        //    - 龍神系: 龍神檄令・鶴神檄令・亀神檄令・獣神檄令・虎神檄令 など「[漢字]神檄令」全般（鬼神を除く）
-        //    - 鬼神系: 鬼神檄令
-        //    - 無印下位系: 帝檄令 / 天檄令 / 神檄令 / 大檄令
         var series = 'TENTEI';
         var seriesName = '天帝';
         var isNamedMajorSeries = false;
@@ -434,13 +436,11 @@ window.SharedDB = (function() {
             seriesName = '龍神';
         }
 
-        // 2. スキルレベル（LV1〜LV10）抽出と倍率取得
         var mLv = (name + ' ' + desc).match(/(?:LV|Lv|lv|ＬＶ|レベル)\s*([0-9]+)/);
         var skillLv = mLv ? Math.min(10, Math.max(1, parseInt(mLv[1], 10))) : 10;
         var lvTable = GEKIREI_LV_RATES[series] || GEKIREI_LV_RATES['TENTEI'];
         var lvRatio = (lvTable && lvTable[skillLv] !== undefined) ? lvTable[skillLv] : 1.0;
 
-        // 3. テーブル参照レアリティ（受け手主将のレアリティ基準）
         var holderCard = (holderCardOrRarity && typeof holderCardOrRarity === 'object') ? holderCardOrRarity : null;
         var rawTargetRar = targetMasterRarity || 'SL';
         var r = String(rawTargetRar).toUpperCase().replace(/覇/g, '').trim();
@@ -460,17 +460,12 @@ window.SharedDB = (function() {
         var table = seriesTable[r] || seriesTable['SL'];
         var baseBonus = table[c] || 0;
 
-        // 4. スキルレベル倍率 × 覇武将の超覇レベル（supremacyLevel: 1〜5）倍率を乗算
         var supMult = holderCard ? getSupremacyMultiplier(holderCard) : 1.0;
         var finalBonus = Math.round(baseBonus * lvRatio * supMult);
 
         return { bonus: finalBonus, series: seriesName, baseBonus: baseBonus, lvRatio: lvRatio, supremacyMult: supMult };
     }
 
-    // =========================================================================
-    // 【覚醒スキル情報解析関数】
-    // 覚醒スキル（覚:...）から、覚醒対象スキル名（【〇〇を覚醒】）・倍率（LV1=3倍〜LV10=4倍）・第1スキル対象かを解析
-    // =========================================================================
     function getAwakeningInfo(card) {
         var empty = { hasAwakening: false, targetSkillName: '', multiplier: 1.0, isFirstSkillTarget: false };
         if (!card || typeof card !== 'object') return empty;
@@ -597,7 +592,6 @@ window.SharedDB = (function() {
         var sDesc = skills.length > 0 && skills[0] ? String(skills[0].description || '').trim() : String(card.skill_desc || card.description || '').trim();
         var sText = sName + " " + sDesc;
 
-        // 1. 帝仙鏡
         if (sName.indexOf("帝仙鏡") !== -1 || (sName.indexOf("仙鏡") !== -1 && sName.indexOf("帝") !== -1) || (sDesc.indexOf("帝仙鏡") !== -1 && sName.indexOf("副将") !== -1)) {
             var stSen = getAdjutantStatusEffect(card, { type: 'senkyo', rarity: 'SL', rate: 100 });
             return {
@@ -607,7 +601,6 @@ window.SharedDB = (function() {
             };
         }
 
-        // 2. 娘将の〇〇錬鏡
         var mMusume = sName.match(/娘将の(帝|天|神|大)?錬鏡/) || sText.match(/娘将の(帝|天|神|大)?錬鏡/);
         if (mMusume) {
             var rCharM = mMusume[1];
@@ -624,7 +617,6 @@ window.SharedDB = (function() {
             };
         }
 
-        // 3. 勢力別錬鏡（蜀・魏・呉・群・他）
         var mRen = sName.match(/(蜀|魏|呉|群|他)将の(帝|天|神|大)?錬鏡/) || sText.match(/(蜀|魏|呉|群|他)将の(帝|天|神|大)?錬鏡/);
         if (mRen) {
             var fChar = mRen[1];
@@ -643,7 +635,6 @@ window.SharedDB = (function() {
             };
         }
 
-        // 4. 明鏡（帝・天・神・大・通常）
         var mMei = sName.match(/(?:副将の)?(帝|天|神|大)?明鏡/) || sText.match(/(?:副将の)?(帝|天|神|大)?明鏡/);
         if (mMei) {
             var rChar2 = mMei[1];
@@ -681,19 +672,11 @@ window.SharedDB = (function() {
         return null;
     }
 
-    // =========================================================================
-    // 【重複ゼロ保証・副将プール一元構築関数】
-    // JSON内のトップレベル(uCards)と主将のfukusho配列の両方に同一カードが存在する場合の二重カウントを完全に防ぎます。
-    // =========================================================================
     function getCardSignature(cardObj, rarityHint) {
         if (!cardObj || typeof cardObj !== 'object') return '';
-        var cNo = String(cardObj.cardNo || cardObj.card_no || '').replace(/[^0-9]/g, '').trim();
-        if (!cNo && cardObj.imageSrc) {
-            var mImg = String(cardObj.imageSrc).match(/\/([0-9]+)_/);
-            if (mImg) cNo = mImg[1];
-        }
+        var cNo = getExactNoKey(cardObj);
         if (cNo) return 'NO_' + cNo;
-        var nm = String(cardObj.name || '').trim();
+        var nm = getExactNameKey(cardObj.name);
         var rar = String(rarityHint || cardObj.rarity || 'SL').trim().toUpperCase();
         var cst = safeNum(cardObj.cost, 0);
         return 'NM_' + nm + '_' + rar + '_' + cst;
@@ -711,7 +694,7 @@ window.SharedDB = (function() {
             if (sig) {
                 topCountBySig[sig] = (topCountBySig[sig] || 0) + 1;
             }
-            var cNo = String(c.cardNo || '').replace(/[^0-9]/g, '').trim();
+            var cNo = getExactNoKey(c);
             if (inf) {
                 mirrorPool.push({
                     card: c,
@@ -724,7 +707,6 @@ window.SharedDB = (function() {
             }
         });
 
-        // 再配分モード時のみ、トップレベル(uCards)に未記載で主将のfukusho内にのみ存在するカードがあれば補完（重複は除外）
         if (isReassignMode) {
             var fkSeenCountBySig = Object.create(null);
             (uCards || []).forEach(function(c) {
@@ -737,17 +719,11 @@ window.SharedDB = (function() {
                     if (!fkSig) return;
 
                     fkSeenCountBySig[fkSig] = (fkSeenCountBySig[fkSig] || 0) + 1;
-                    // トップレベルuCardsに既に同数以上存在するなら二重登録しない
                     if (fkSeenCountBySig[fkSig] <= (topCountBySig[fkSig] || 0)) {
                         return;
                     }
 
-                    var fkNo = String(fk.cardNo || '').replace(/[^0-9]/g, '').trim();
-                    if (!fkNo && fk.imageSrc) {
-                        var mImg2 = String(fk.imageSrc).match(/\/([0-9]+)_/);
-                        if (mImg2) fkNo = mImg2[1];
-                    }
-
+                    var fkNo = getExactNoKey(fk);
                     if (infFk) {
                         var fkUid = 'fk_only_m_' + String(c.uniqueId) + '_' + fIdx + '_' + (fkNo || fkSig);
                         mirrorPool.push({
@@ -806,7 +782,7 @@ window.SharedDB = (function() {
         var fkCost = safeNum(fkCard.cost, 0);
         var maxFkCost = safeNum(masterCard.maxFukushoCost, 0);
         var curUsedCost = safeNum(usedAdjutantCost, 0);
-        var mCountry = String(masterCard.country || '').trim();
+        var mCountry = normalizeCountryKey(masterCard.country);
 
         var mRarityVal = RARITY_ORDER[mRarity] || 1;
         var fkRarityVal = RARITY_ORDER[fkRarity] || 1;
@@ -831,7 +807,8 @@ window.SharedDB = (function() {
                 }
                 return { ok: false, rate: 0 };
             } else if (mirrorInfo.type === 'renkyo') {
-                if (mCountry && mCountry !== '改' && mCountry === mirrorInfo.force) {
+                var targetForce = normalizeCountryKey(mirrorInfo.force);
+                if (mCountry && mCountry !== '改' && (mCountry === '覇' || mCountry === targetForce)) {
                     return { ok: true, rate: effRate, atkBonus: st.atkBonus, defBonus: st.defBonus, spdBonus: st.spdBonus, statRate: safeNum(mirrorInfo.rate, 100), job: st.job, isBu: st.isBu, isGo: st.isGo, isEi: st.isEi, label: mirrorInfo.label, score: 300000 + buBonusScore + effRate * 1000 };
                 }
                 return { ok: false, rate: 0 };
@@ -870,7 +847,18 @@ window.SharedDB = (function() {
         var wSpd = safeNum(opts.wSpd, 0);
 
         var mOrigCost = safeNum(masterCard.originalCost !== undefined ? masterCard.originalCost : masterCard.cost, 4.5);
-        var mCoreNames = getGeneralCoreNames(masterCard.name);
+        var mExactName = getExactNameKey(masterCard.name);
+        var mExactNo = getExactNoKey(masterCard);
+
+        var fixedNames = new Set();
+        var fixedNos = new Set();
+        fixedList.forEach(function(ex) {
+            if (!ex) return;
+            var exN = getExactNameKey(ex.name);
+            var exNo = getExactNoKey(ex);
+            if (exN) fixedNames.add(exN);
+            if (exNo) fixedNos.add(exNo);
+        });
 
         var buildCandidate = function(rawItem, isGeneral) {
             var fkCard = rawItem.card || rawItem;
@@ -882,12 +870,14 @@ window.SharedDB = (function() {
             if (!elig.ok) return null;
             if (inf && inf.type === 'senkyo' && disallowSenkyo) return null;
 
+            var fkExactName = getExactNameKey(fkCard.name);
+            var fkExactNo = getExactNoKey(fkCard);
+            if (mExactNo && fkExactNo && mExactNo === fkExactNo) return null;
+            if (fixedNos.has(fkExactNo) && fkExactNo) return null;
+
             if (!allowSameName) {
-                if (!isMirrorCard(fkCard.name) && !isMirrorCard(masterCard.name)) {
-                    var fkCoreNames = getGeneralCoreNames(fkCard.name);
-                    if (mCoreNames.some(function(mn) { return fkCoreNames.indexOf(mn) !== -1; })) return null;
-                }
-                if (fixedList.some(function(ex) { return ex && ex.name === fkCard.name; })) return null;
+                if (mExactName && fkExactName && mExactName === fkExactName) return null;
+                if (fkExactName && fixedNames.has(fkExactName)) return null;
             }
 
             var effRate = 0;
@@ -927,7 +917,7 @@ window.SharedDB = (function() {
 
             return {
                 uniqueId: String(rawItem.uniqueId || fkCard.uniqueId || ''),
-                cardNo: String(rawItem.cardNo || fkCard.cardNo || ''),
+                cardNo: fkExactNo || String(rawItem.cardNo || fkCard.cardNo || ''),
                 name: fkCard.name || '副将',
                 imageSrc: fkCard.imageSrc || (fkCard.cardNo ? 'https://3gokushi.jp/img/card/card_' + fkCard.cardNo + '.jpg' : ''),
                 rarity: inf ? inf.rarity : String(fkCard.rarity || mRarity).toUpperCase(),
@@ -969,14 +959,16 @@ window.SharedDB = (function() {
         if (remSlots >= 2 && topCands.length >= 2) {
             for (var a = 0; a < topCands.length; a++) {
                 var c1 = topCands[a];
+                var n1 = getExactNameKey(c1.name);
+                var no1 = getExactNoKey(c1);
                 for (var b = a + 1; b < topCands.length; b++) {
                     var c2 = topCands[b];
                     if (c1 === c2) continue;
                     if (c1.uniqueId && c1.uniqueId === c2.uniqueId) continue;
-                    if (!allowSameName) {
-                        if (c1.cardNo && c1.cardNo === c2.cardNo) continue;
-                        if (c1.name === c2.name) continue;
-                    }
+                    var n2 = getExactNameKey(c2.name);
+                    var no2 = getExactNoKey(c2);
+                    if (no1 && no2 && no1 === no2) continue;
+                    if (!allowSameName && n1 && n2 && n1 === n2) continue;
                     if (c1.cost + c2.cost > remMaxCost + 1e-6) continue;
 
                     var pairGain = c1.gain + c2.gain;
