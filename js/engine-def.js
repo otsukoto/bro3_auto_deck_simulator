@@ -1,6 +1,6 @@
 // ========================================================
-// 【兵士防御計算エンジン】js/engine-def.js (Ver. 2.14)
-// 役割：拠点防衛・南蛮太守5枠最適化、内政官枠主将への一般副将「手動防御内政スキル」自動補完（副将専用鏡不足時にレアリティ倍率SL80%/L70%/UR60%/SR50%/R40%で自動採用）、一般副将のコスト変動誤補正＆isGeneralSkill未設定バグ修正、スロット別天候反映、7兵科別武将防御力(baseDefenseDetails/defenseDetails)＆副将防御加算の反映、兵・武将で別記載の防御スキルは高い方を武将防御バフに採用、パッシブ武将の副将込み見込み値評価、本拠⇔拠点コスト端数スワップ＆空き枠再充填、内政官スキルの自己鏡合算修正＆fukushoレアリティ自動補完、副将重複No完全排除・主将同名禁止・同一主将への同名副将重複配置禁止、高地(×1.2)スライドボタン自動配置、8兵種×7兵科防御力一覧表示対応
+// 【兵士防御計算エンジン】js/engine-def.js (Ver. 2.15)
+// 役割：拠点防衛・南蛮太守5枠最適化、内政官枠主将への一般副将「手動防御内政スキル」自動補完（副将専用鏡不足時にレアリティ倍率SL80%/L70%/UR60%/SR50%/R40%で自動採用）、一般副将のコスト変動誤補正＆isGeneralSkill未設定バグ修正、覇武将の自己鏡二重加算バグ＆覚醒割り戻し漏れ修正、スロット別天候反映、7兵科別武将防御力(baseDefenseDetails/defenseDetails)＆副将防御加算の反映、兵・武将で別記載の防御スキルは高い方を武将防御バフに採用、パッシブ武将の副将込み見込み値評価、本拠⇔拠点コスト端数スワップ＆空き枠再充填、内政官スキルの自己鏡合算修正＆fukushoレアリティ自動補完、副将重複No完全排除・主将同名禁止・同一主将への同名副将重複配置禁止、高地(×1.2)スライドボタン自動配置、8兵種×7兵科防御力一覧表示対応
 // ========================================================
 window.DefEngine = (function() {
     var isDefBuff10 = false;
@@ -113,15 +113,49 @@ window.DefEngine = (function() {
         return s;
     }
 
+    function inferCountryFromCardNo(obj) {
+        var noStr = getNormalizedBushoNo(obj);
+        if (!noStr || noStr.length < 4) return '';
+        var head = noStr.charAt(0);
+        if (head === '1') return '蜀';
+        if (head === '2') return '魏';
+        if (head === '3') return '呉';
+        if (head === '4') return '他';
+        return '';
+    }
+
+    function inferTargetCountryFromMirrorText(fkObj) {
+        var txt = extractAllAdjutantText(fkObj);
+        if (!txt) return '';
+        if (/(?:群将|他勢力|勢力が他|他\s*武将|\(他\)|（他）)/.test(txt)) return '他';
+        if (/(?:魏将|魏勢力|勢力が魏|魏\s*武将|\(魏\)|（魏）)/.test(txt)) return '魏';
+        if (/(?:蜀将|蜀勢力|勢力が蜀|蜀\s*武将|\(蜀\)|（蜀）)/.test(txt)) return '蜀';
+        if (/(?:呉将|呉勢力|勢力が呉|呉\s*武将|\(呉\)|（呉）)/.test(txt)) return '呉';
+        return '';
+    }
+
+    function getResolvedCountry(obj, isMirror) {
+        if (!obj || typeof obj !== 'object') return '';
+        var card = obj.card || obj;
+        if (SharedDB.isHaBusho(card)) return '覇';
+        var explicit = normalizeCountryForMatch(card.country || obj.country);
+        if (explicit) return explicit;
+        if (isMirror) {
+            var fromTxt = inferTargetCountryFromMirrorText(obj);
+            if (fromTxt) return fromTxt;
+        }
+        return inferCountryFromCardNo(obj);
+    }
+
     function isSameCountryForMirror(masterCard, adjObj) {
         if (!masterCard || !adjObj) return false;
-        var mCountry = normalizeCountryForMatch(masterCard.country);
         var fkCard = adjObj.card || adjObj;
-        var fCountry = normalizeCountryForMatch(fkCard.country || adjObj.country);
-        if (!mCountry || !fCountry) return false;
+        var mCountry = getResolvedCountry(masterCard, false);
+        var fCountry = getResolvedCountry(adjObj, true);
         if (SharedDB.isHaBusho(masterCard) || mCountry === '覇' || SharedDB.isHaBusho(fkCard) || fCountry === '覇') {
             return true;
         }
+        if (!mCountry || !fCountry) return false;
         return mCountry === fCountry;
     }
 
@@ -147,11 +181,24 @@ window.DefEngine = (function() {
 
     function getTeirenMirrorInfo(fkObj) {
         if (!fkObj || typeof fkObj !== 'object') return null;
-        var txt = extractAllAdjutantText(fkObj);
-        if (txt.indexOf('帝錬鏡') !== -1 || txt.indexOf('錬鏡') !== -1) {
-            return { type: 'teiren', label: '帝錬鏡', rate: 100 };
+        var fkCard = fkObj.card || fkObj;
+        var sharedInf = fkObj.info || (SharedDB.getMirrorSkillInfo ? SharedDB.getMirrorSkillInfo(fkCard) : null);
+        if (sharedInf && (sharedInf.type === 'renkyo' || sharedInf.type === 'musume_renkyo')) {
+            return {
+                type: 'teiren',
+                subType: sharedInf.type,
+                force: sharedInf.force || '',
+                label: sharedInf.label || '錬鏡',
+                rate: SharedDB.safeNum(sharedInf.rate, 85)
+            };
         }
-        return null;
+        var txt = extractAllAdjutantText(fkObj);
+        if (txt.indexOf('錬鏡') === -1) return null;
+        if (txt.indexOf('帝錬鏡') !== -1) return { type: 'teiren', label: '帝錬鏡', rate: 100 };
+        if (txt.indexOf('天錬鏡') !== -1) return { type: 'teiren', label: '天錬鏡', rate: 85 };
+        if (txt.indexOf('神錬鏡') !== -1) return { type: 'teiren', label: '神錬鏡', rate: 70 };
+        if (txt.indexOf('大錬鏡') !== -1) return { type: 'teiren', label: '大錬鏡', rate: 60 };
+        return { type: 'teiren', label: '錬鏡', rate: 50 };
     }
 
     function isMeikyoMirrorObj(fkObj, inf) {
@@ -184,7 +231,7 @@ window.DefEngine = (function() {
         if (tInfo) {
             if (!isSameRarityForMirror(masterCard, fkObj)) return 0;
             if (!isSameCountryForMirror(masterCard, fkObj)) return 0;
-            return 100;
+            return SharedDB.safeNum(tInfo.rate, 100);
         }
 
         if (isMeikyoMirrorObj(fkObj, inf)) {
@@ -239,7 +286,7 @@ window.DefEngine = (function() {
         var remainingSlots = Math.max(0, maxSlots - currentAssigned.length);
         if (remainingSlots <= 0) return [];
 
-        var masterCurrentCost = SharedDB.safeNum(master.currentMasterCost !== undefined ? master.currentMasterCost : mCard.cost, 4.5);
+        var masterCurrentCost = SharedDB.safeNum(master.targetMasterCost !== undefined ? master.targetMasterCost : (mCard.originalCost !== undefined ? mCard.originalCost : mCard.cost), 4.5);
         var maxAdjCost = SharedDB.safeNum(master.maxCost, masterCurrentCost);
 
         var candList = [];
@@ -725,7 +772,7 @@ window.DefEngine = (function() {
     function formatMirrorLabelWithCost(inf, effRate) {
         if (!inf) return '';
         if (inf.type === 'teiren') {
-            return '帝錬鏡 ' + (Math.round(effRate * 10) / 10) + '%';
+            return (inf.label || '錬鏡') + ' ' + (Math.round(effRate * 10) / 10) + '%';
         }
         if (inf.type === 'meikyo' && Math.abs(effRate - SharedDB.safeNum(inf.rate, 80)) > 0.05) {
             return inf.label + '→' + (Math.round(effRate * 10) / 10) + '%';
@@ -1163,28 +1210,6 @@ window.DefEngine = (function() {
             }
         }
 
-        if (!p0.isPassive && p0.tMult > 0) {
-            var totalActiveAll = p0.tMult;
-            var totalActiveGenAll = Math.max(p0.tMult, p0.gMult);
-            for (var sIdx = 1; sIdx < skills.length; sIdx++) {
-                var sk2 = skills[sIdx];
-                if (!sk2 || typeof sk2 !== 'object') continue;
-                var sn2 = String(sk2.name || '').trim();
-                if (sn2.indexOf('覚:') === 0 || sn2.indexOf('副覚:') === 0 || sn2.indexOf('覚醒') !== -1 || isDuelSkill(sk2)) continue;
-                var p2 = parseDefSkill(sk2, targetTroopData, weatherObj);
-                if (!p2.isPassive && !p2.isGuardDeck && (p2.tMult > 0 || p2.gMult > 0)) {
-                    if (isHa) {
-                        totalActiveAll += p2.tMult;
-                        totalActiveGenAll += Math.max(p2.tMult, p2.gMult);
-                    }
-                }
-            }
-            if (isHa && totalActiveAll > activeTMult) {
-                activeTMult = totalActiveAll;
-                activeGMult = Math.max(activeGMult, totalActiveGenAll);
-            }
-        }
-
         activeTMult += activeMirrorTMult;
         activeGMult += activeMirrorGMult;
         activePerCountry += activeMirrorPerCountry;
@@ -1610,7 +1635,7 @@ window.DefEngine = (function() {
                     var isGuardRoleC = Boolean(evC && evC.isGuard);
                     var isActiveNaiseiRoleC = Boolean(evC && evC.hasManualNaisei);
                     var masterRoleC = isActiveNaiseiRoleC ? 'active' : (isGuardRoleC ? 'guard' : 'passive');
-                    var firstTValC = SharedDB.safeNum(evC && evC.firstTMult, 0);
+                    var firstTValC = getMasterCopyUnitValue(c, evC);
                     var cOrigCost = SharedDB.safeNum(c.originalCost !== undefined ? c.originalCost : c.cost, 4.5);
                     var cCurCost = SharedDB.safeNum(effectiveCostMap[c.uniqueId] !== undefined ? effectiveCostMap[c.uniqueId] : c.cost, cOrigCost);
                     var maxFkC = SharedDB.safeNum(c.maxFukushoCost, cCurCost);
@@ -1655,7 +1680,7 @@ window.DefEngine = (function() {
                     : (SharedDB.safeNum(evE.passiveTMult, 0) + SharedDB.safeNum(evE.passivePerCountryMult, 0) * 4 + SharedDB.safeNum(evE.passiveDmgReduce, 0) * 15);
                 var adjEst = 0;
                 if (isReassignMode && !SharedDB.isHaBusho(c) && SharedDB.safeNum(c.maxFukushoCost, 0) > 0) {
-                    var copyUnitE = SharedDB.safeNum(evE.firstTMult, 0) > 0 ? SharedDB.safeNum(evE.firstTMult, 0) : SharedDB.safeNum(evE.tMult, 0);
+                    var copyUnitE = getMasterCopyUnitValue(c, evE);
                     var comboE = SharedDB.findBestAdjutantCombo(c, allMirrorPool, [], 0, {
                         baseCopyT: copyUnitE,
                         baseCopyG: SharedDB.safeNum(evE.firstGMult, 0),
@@ -2110,6 +2135,11 @@ window.DefEngine = (function() {
                     var itOrigC = SharedDB.safeNum(it.card.originalCost !== undefined ? it.card.originalCost : it.card.cost, 4.5);
                     var itCurC = SharedDB.safeNum(effectiveCostMap[it.card.uniqueId] !== undefined ? effectiveCostMap[it.card.uniqueId] : it.card.cost, itOrigC);
                     var copyUnit = getMasterCopyUnitValue(it.card, it);
+                    var awakeInfoG = SharedDB.getAwakeningInfo ? SharedDB.getAwakeningInfo(it.card) : null;
+                    var firstGVal = SharedDB.safeNum(it.firstGMult, 0);
+                    var copyUnitG = (awakeInfoG && awakeInfoG.hasAwakening && awakeInfoG.isFirstSkillTarget && awakeInfoG.multiplier > 1.0 && firstGVal > 0)
+                        ? (firstGVal / awakeInfoG.multiplier)
+                        : firstGVal;
                     masterList.push({
                         card: it.card,
                         role: it.masterRole || (it.isGuardMaster ? 'guard' : 'passive'),
@@ -2120,7 +2150,7 @@ window.DefEngine = (function() {
                         isGuardMaster: Boolean(it.isGuardMaster),
                         maxCost: SharedDB.safeNum(it.card.maxFukushoCost, 4.5),
                         baseCopyTVal: copyUnit,
-                        baseCopyGVal: SharedDB.safeNum(it.firstGMult, 0),
+                        baseCopyGVal: copyUnitG,
                         priority: rWeight + roleWeight + SharedDB.safeNum(it.rawTMult, 0) * 1000 + SharedDB.safeNum(it.firstGMult, 0) * 10
                     });
                 }
@@ -2464,7 +2494,7 @@ window.DefEngine = (function() {
             render(setup);
             var modeTag = isNanbanMode ? ("南蛮モード・太守" + pickedNanbanTaishu.length + "枠 / パッシブ合計+" + SharedDB.formatBuffNum(nanbanPassiveTotal) + "% / 節約" + nanbanSavedCost.toFixed(1) + "C") : "通常防衛モード";
             var elevTag = defElevation === 'HIGHLAND' ? '高地×1.2' : '通常×1.0';
-            AppCards.setStatusLog("兵士防御最適化完了 (Ver. 2.13k / " + elevTag + " / " + modeTag + "): トータル防御力 " + finalTotalDefense.toLocaleString());
+            AppCards.setStatusLog("兵士防御最適化完了 (Ver. 2.14a / " + elevTag + " / " + modeTag + "): トータル防御力 " + finalTotalDefense.toLocaleString());
         } catch (err) {
             console.error("DefEngine.run Error:", err);
             AppCards.setStatusLog("兵士防御計算エラー: " + err.message, true);
@@ -2686,7 +2716,7 @@ window.DefEngine = (function() {
                     <div class="lg:col-span-6 flex flex-col justify-between">
                         <div>
                             <div class="flex flex-wrap items-center gap-1.5 mb-2">
-                                <span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">兵士防御計算結果 (Ver. 2.13k)</span>
+                                <span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">兵士防御計算結果 (Ver. 2.14a)</span>
                                 <span class="bg-gray-800 border border-gray-600 text-amber-300 text-[10px] font-bold px-2 py-0.5 rounded">有効内政枠: 本拠${setup.maxHonkyoNaisei} + 拠点${setup.maxKyotenNaisei}</span>
                                 ${extraBadges}
                                 <h3 class="text-lg font-bold text-white ml-1">【防衛拠点: <span class="${baseColor}">${baseLabel}</span>】</h3>
