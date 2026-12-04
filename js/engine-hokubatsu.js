@@ -1,6 +1,6 @@
 // ========================================================
-// 【北伐統合デッキ計算エンジン】js/engine-hokubatsu.js (Ver. 2.09)
-// 役割：北伐引率・単騎統合デッキ最適化、兵科限定バフ判定(騎兵科/双兵科等)対応、副将覚醒無効化(覚:スキル割戻し)＆コスト変動対応、主将コピースキル(skills[0]基準・檄令非覚醒除算修正)、龍神/亀神/獣神/鬼神/天帝檄令（主将レアリティ・コスト基準）＆覇超覇(supremacyLevel)補正対応、「現在の副将のまま計算」事前反映、既存副将2重加算バグ修正、速度陣副将速度限定、一般副将レアリティ倍率、天候・号令対応
+// 【北伐統合デッキ計算エンジン】js/engine-hokubatsu.js (Ver. 2.14)
+// 役割：北伐引率・単騎統合デッキ最適化、引率エースを戦斧兵(斧)5人・大錘兵(錘)5人へ完全分離選出＆表示、憤帝撃系「守備側の錘兵科/斧兵科にダメージ」文言による兵科誤判定バグ修正、速度掩護陣・前後衛への攻:スキル/強襲スキル/非パッシブ誤選出修正、不要バナー削除、兵科限定バフ判定、副将覚醒無効化＆コスト変動、主将コピースキル、檄令・雷令＆覇超覇補正対応、天候・号令対応
 // ========================================================
 window.HokubatsuEngine = (function() {
     var isBuff10 = false;
@@ -130,6 +130,14 @@ window.HokubatsuEngine = (function() {
         return SharedDB.getKakuseiMultiplier(card);
     }
 
+    // 副次効果（守備側の特定兵科へのダメージ効果など）を除去し、バフ対象判定の誤爆を防ぐ
+    function stripSecondaryDamageClauses(text) {
+        if (!text) return '';
+        return String(text)
+            .replace(/確率[0-9\.]+[%％][^。]*?ダメージ(?:\([^)]*\)|（[^）]*）)?/g, ' ')
+            .replace(/守備側の[^\s、。]*?(?:武将|兵士|兵科)[^\s、。]*/g, ' ');
+    }
+
     function calcWeatherMultSafe(rawDesc, weatherObj, targetStat) {
         var cleaned = String(rawDesc || '')
             .replace(/（/g, ' ')
@@ -257,8 +265,9 @@ window.HokubatsuEngine = (function() {
     function parseHokuSkill(skill, targetTroopData, weatherObj, targetSoldierKey) {
         var empty = {
             tMult: 0, gMult: 0, speedPct: 0, troopSpeedPct: 0,
+            supportTMult: 0, supportGMult: 0, supportSpeedPct: 0, supportTroopSpeedPct: 0,
             rawGekirei: 0, rawRairei: 0,
-            isPassive: false, isManualSupport: false, isAttackLead: false,
+            isPassive: false, isManualSupport: false, isAttackLead: false, isSupportAura: false,
             isGekirei: false, isRairei: false, mustBeSameBase: true
         };
         if (!skill || typeof skill !== 'object') return empty;
@@ -272,9 +281,23 @@ window.HokubatsuEngine = (function() {
         var full = (normDesc + ' ' + name).trim();
         if (!full) return empty;
 
+        // 強襲時のみ発動するスキルは北伐の通常出兵・掩護陣では対象外
+        if (normDesc.indexOf('強襲時') !== -1) return empty;
+
+        // 副次ダメージ文言（「確率〜で守備側の錘兵科武将1体に〜ダメージ」等）を除去した対象判定用テキスト
+        var cleanDesc = stripSecondaryDamageClauses(normDesc);
+
         var res = Object.assign({}, empty);
 
-        if (full.indexOf('自動で発動') !== -1 || full.indexOf('自動発動') !== -1 || full.indexOf('全滅時も発動') !== -1 || full.indexOf('パッシブ') !== -1 || full.indexOf('警悟') !== -1) {
+        var hasExplicitManual = /(?:スキル使用中|スキル発動時|発動すると|一定時間|勅令|襲令|斗魂令|号令|戦陣|極意)/.test(normDesc) &&
+                                normDesc.indexOf('自動で発動') === -1 && normDesc.indexOf('自動発動') === -1;
+
+        if (!hasExplicitManual && (
+            full.indexOf('自動で発動') !== -1 ||
+            full.indexOf('自動発動') !== -1 ||
+            full.indexOf('パッシブ') !== -1 ||
+            full.indexOf('警悟') !== -1
+        )) {
             res.isPassive = true;
         }
         if (name.indexOf('檄令') !== -1 || normDesc.indexOf('主将の攻撃力が増加') !== -1 || normDesc.indexOf('全武将の攻撃力が増加') !== -1) {
@@ -301,73 +324,89 @@ window.HokubatsuEngine = (function() {
         );
         res.mustBeSameBase = !isAllBases;
 
-        var isAttackPrefix = (name.indexOf('攻:') === 0 || name.indexOf('副攻:') === 0 || name.indexOf('攻防:') === 0);
+        var isAttackPrefix = (name.indexOf('攻:') === 0 || name.indexOf('副攻:') === 0 || name.indexOf('攻防:') === 0 || name.indexOf('副攻防:') === 0);
         var isDefPrefix = (name.indexOf('防:') === 0 || name.indexOf('副防:') === 0);
+        var isVarPrefix = (name.indexOf('変:') === 0 || name.indexOf('副変:') === 0);
 
         if (isAttackPrefix) res.isAttackLead = true;
         if (isDefPrefix && !res.isPassive) res.isManualSupport = true;
 
-        var isGenCompatible = SharedDB.isGeneralCompatibleWithSkillText(normDesc, targetSoldierKey);
+        var isSelfOnlyText = /(?:自身の攻撃力|この武将の攻撃力|全滅時も発動)/.test(normDesc);
+        var hasSupportAuraText = /(?:出兵する|出兵中の|自拠点|全拠点|全ての拠点|セットした拠点|檄令|雷令|王威令|覇王令|王駿令|白龍令|王鹵令|王療令|王叛令|劫略令|療略令|寇掠令|覇道令|神攻令|勅令|襲令|斗魂令)/.test(full);
+        res.isSupportAura = !isAttackPrefix && !isSelfOnlyText && (isDefPrefix || isVarPrefix || res.isGekirei || res.isRairei || hasSupportAuraText);
 
-        var wAtkMult = calcWeatherMultSafe(normDesc, weatherObj, '攻撃');
-        var wSpdMult = calcWeatherMultSafe(normDesc, weatherObj, '移動速度');
+        var isGenCompatible = SharedDB.isGeneralCompatibleWithSkillText(cleanDesc, targetSoldierKey);
 
-        var mSpd = normDesc.match(/(?:移動速度|移速)[がをのは]?([0-9\.]+)[%％]/);
+        var wAtkMult = calcWeatherMultSafe(cleanDesc, weatherObj, '攻撃');
+        var wSpdMult = calcWeatherMultSafe(cleanDesc, weatherObj, '移動速度');
+
+        var mSpd = cleanDesc.match(/(?:移動速度|移速)[がをのは]?([0-9\.]+)[%％]/);
         if (mSpd) {
             var spVal = parseFloat(mSpd[1]) * wSpdMult;
+            var affectsAllTroopsSpd = /(?:全兵|全ての兵士|すべての兵士|全軍|全兵科)/.test(cleanDesc);
             if (res.isPassive || res.isAttackLead) {
                 if (isGenCompatible) res.speedPct = spVal;
-                if (/(?:全兵|全ての兵士|全軍|全兵科)/.test(normDesc)) {
+                if (affectsAllTroopsSpd) {
                     res.troopSpeedPct = spVal;
+                }
+            }
+            if (res.isPassive && res.isSupportAura) {
+                if (isGenCompatible) res.supportSpeedPct = spVal;
+                if (affectsAllTroopsSpd) {
+                    res.supportTroopSpeedPct = spVal;
                 }
             }
         }
 
+        // 対象兵種一致チェック（副次ダメージ文言除去後の cleanDesc で厳密判定）
         var troopComp = false;
         if (targetTroopData) {
-            var words = ['全兵士', '全ての兵士', '全軍', '全兵科', '全拠点', '全兵', targetTroopData.name, targetTroopData.base, targetTroopData.sub];
+            var words = ['全兵士', '全ての兵士', 'すべての兵士', '全軍', '全兵科', '全拠点', '全兵', targetTroopData.name, targetTroopData.base, targetTroopData.sub];
             if (targetTroopData.type === '天兵') words.push('天兵', '天兵科');
             else if (targetTroopData.type === '鋭兵') words.push('鋭兵', '鋭兵科');
             else if (targetTroopData.type === '上級兵') words.push('上級兵', '上級兵科');
 
-            troopComp = words.some(function(w) { return normDesc.indexOf(w) !== -1; });
-            if (troopComp && normDesc.indexOf('天兵を除く') !== -1 && targetTroopData.type === '天兵') {
+            troopComp = words.some(function(w) { return cleanDesc.indexOf(w) !== -1; });
+            if (troopComp && cleanDesc.indexOf('天兵を除く') !== -1 && targetTroopData.type === '天兵') {
+                troopComp = false;
+            }
+            if (troopComp && cleanDesc.indexOf('兵士を除く') !== -1) {
                 troopComp = false;
             }
         } else {
-            troopComp = /(?:全兵士|全ての兵士|全軍|全兵科|全拠点|全兵)/.test(normDesc);
+            troopComp = /(?:全兵士|全ての兵士|すべての兵士|全軍|全兵科|全拠点|全兵)/.test(cleanDesc);
         }
 
         var tMult = 0, gMult = 0;
-        var mAll = normDesc.match(/(?:全兵士|全ての兵士|全軍|全兵科|全拠点|全兵|[^\s、。]+兵)[、，・,\/\s]+(?:[^\s、。]+科)?武将.*?攻撃(?:力)?[がをのは]?([0-9\.]+)[%％]/);
+        var mAll = cleanDesc.match(/(?:全兵士|全ての兵士|すべての兵士|全軍|全兵科|全拠点|全兵|[^\s、。]+兵)[、，・,\/\s]+(?:[^\s、。]+科)?武将.*?攻撃(?:力)?[がをのは]?([0-9\.]+)[%％]/);
         if (mAll) {
             if (troopComp) tMult = parseFloat(mAll[1]);
             if (isGenCompatible) gMult = parseFloat(mAll[1]);
         } else {
             if (isGenCompatible) {
-                var mGen = normDesc.match(/(?:全武将|[^\s、。・]*?科武将|武将|自身).*?攻撃(?:力)?[がをのは]?([0-9\.]+)[%％]/);
+                var mGen = cleanDesc.match(/(?:全武将|[^\s、。・]*?科武将|武将|自身).*?攻撃(?:力)?[がをのは]?([0-9\.]+)[%％]/);
                 if (mGen) gMult = parseFloat(mGen[1]);
             }
 
             if (troopComp) {
-                var mTr = normDesc.match(/(?<!武将の)攻撃(?:力)?[がをのは]?([0-9\.]+)[%％]/);
+                var mTr = cleanDesc.match(/(?<!武将の)攻撃(?:力)?[がをのは]?([0-9\.]+)[%％]/);
                 if (mTr) {
                     tMult = parseFloat(mTr[1]);
-                    if (gMult === 0 && isGenCompatible && normDesc.indexOf('全軍') !== -1) gMult = tMult;
+                    if (gMult === 0 && isGenCompatible && cleanDesc.indexOf('全軍') !== -1) gMult = tMult;
                 }
             }
             if (isAttackPrefix && tMult === 0 && gMult === 0 && isGenCompatible) {
-                var mSingle = normDesc.match(/攻撃(?:力)?[がをのは]?([0-9\.]+)[%％]/);
+                var mSingle = cleanDesc.match(/攻撃(?:力)?[がをのは]?([0-9\.]+)[%％]/);
                 if (mSingle) gMult = parseFloat(mSingle[1]);
             }
         }
 
-        var mExtra = normDesc.match(/更に.*?攻撃(?:力)?[がをのは]?([0-9\.]+)[%％]/);
+        var mExtra = cleanDesc.match(/更に.*?攻撃(?:力)?[がをのは]?([0-9\.]+)[%％]/);
         if (mExtra) {
             var exV = parseFloat(mExtra[1]);
             var okWeather = true;
-            if ((normDesc.indexOf('晴天候') !== -1 || normDesc.indexOf('晴天') !== -1) && weatherObj !== 'SUN') okWeather = false;
-            if ((normDesc.indexOf('曇') !== -1 || normDesc.indexOf('雨') !== -1 || normDesc.indexOf('雪') !== -1 || normDesc.indexOf('荒天') !== -1 || normDesc.indexOf('陰天') !== -1 || normDesc.indexOf('悪天候') !== -1) && ['CLOUD', 'RAIN', 'SNOW'].indexOf(weatherObj) === -1) okWeather = false;
+            if ((cleanDesc.indexOf('晴天候') !== -1 || cleanDesc.indexOf('晴天') !== -1) && weatherObj !== 'SUN') okWeather = false;
+            if ((cleanDesc.indexOf('曇') !== -1 || cleanDesc.indexOf('雨') !== -1 || cleanDesc.indexOf('雪') !== -1 || cleanDesc.indexOf('荒天') !== -1 || cleanDesc.indexOf('陰天') !== -1 || cleanDesc.indexOf('悪天候') !== -1) && ['CLOUD', 'RAIN', 'SNOW'].indexOf(weatherObj) === -1) okWeather = false;
             if (okWeather) {
                 if (tMult > 0) tMult += exV;
                 if (gMult > 0) gMult += exV;
@@ -376,6 +415,11 @@ window.HokubatsuEngine = (function() {
 
         res.tMult = tMult * wAtkMult;
         res.gMult = gMult * wAtkMult;
+
+        if (res.isSupportAura) {
+            res.supportTMult = res.tMult;
+            res.supportGMult = res.gMult;
+        }
         return res;
     }
 
@@ -384,7 +428,9 @@ window.HokubatsuEngine = (function() {
         var w = weatherObj || currentWeather || 'SUN';
         var empty = {
             tMult: 0, gMult: 0, speedPct: 0, troopSpeedPct: 0,
+            supportTMult: 0, supportGMult: 0, supportSpeedPct: 0, supportTroopSpeedPct: 0,
             firstTMult: 0, firstGMult: 0, firstSpeedPct: 0, firstTroopSpeedPct: 0,
+            firstSupportTMult: 0, firstSupportGMult: 0, firstSupportSpeedPct: 0, firstSupportTroopSpeedPct: 0,
             rawGekirei: 0, firstGekirei: 0, rawRairei: 0, firstRairei: 0,
             isAttackLead: false, isManualSupport: false, isPassiveSupport: false,
             isPassiveFirstSpeed: false,
@@ -405,14 +451,27 @@ window.HokubatsuEngine = (function() {
 
         var baseGk = (gk0 && gk0.bonus) || 0;
         var baseRr = (rr0 && rr0.addSpeed) || 0;
-        var firstIsPassiveSpd = Boolean(p0.isPassive && (p0.speedPct > 0 || p0.troopSpeedPct > 0 || baseRr > 0));
+        var firstIsPassiveSpd = Boolean(p0.isPassive && p0.isSupportAura && (p0.supportSpeedPct > 0 || p0.supportTroopSpeedPct > 0 || baseRr > 0));
 
-        var tSum = p0.tMult;
-        var gSum = p0.gMult;
-        var spdSum = p0.speedPct;
-        var tSpdSum = p0.troopSpeedPct;
+        // 覇カード以外は手動アクティブ攻撃スキルを最大1つのみ同時発動（パッシブ・自己鏡は全加算）
+        var passiveTSum = 0, passiveGSum = 0, mirrorTSum = 0, mirrorGSum = 0;
+        var activeAttackList = [];
+        var spdSum = 0, tSpdSum = 0;
+        var supTSum = p0.supportTMult;
+        var supGSum = p0.supportGMult;
+        var supSpdSum = p0.supportSpeedPct;
+        var supTSpdSum = p0.supportTroopSpeedPct;
         var gkSum = baseGk;
         var rrSum = baseRr;
+
+        if (p0.isAttackLead && !p0.isPassive) {
+            activeAttackList.push({ tMult: p0.tMult, gMult: p0.gMult, speedPct: p0.speedPct, troopSpeedPct: p0.troopSpeedPct });
+        } else {
+            passiveTSum += p0.tMult;
+            passiveGSum += p0.gMult;
+            spdSum += p0.speedPct;
+            tSpdSum += p0.troopSpeedPct;
+        }
 
         for (var idx = 1; idx < skills.length; idx++) {
             var sk = skills[idx];
@@ -443,44 +502,115 @@ window.HokubatsuEngine = (function() {
                 var hasWritten = (pi.tMult > 0 || pi.gMult > 0 || pi.speedPct > 0 || (gki && gki.bonus > 0) || (rri && rri.addSpeed > 0));
                 if (!hasWritten) {
                     var rate = SharedDB.getMasterMirrorCopyRate(sk);
-                    tSum += (p0.tMult / kMultSelf) * rate;
-                    gSum += (p0.gMult / kMultSelf) * rate;
+                    mirrorTSum += (p0.tMult / kMultSelf) * rate;
+                    mirrorGSum += (p0.gMult / kMultSelf) * rate;
+                    supTSum += (p0.supportTMult / kMultSelf) * rate;
+                    supGSum += (p0.supportGMult / kMultSelf) * rate;
                     if (firstIsPassiveSpd || p0.isAttackLead) {
                         spdSum += (p0.speedPct / kMultSelf) * rate;
                         tSpdSum += (p0.troopSpeedPct / kMultSelf) * rate;
                     }
+                    if (firstIsPassiveSpd) {
+                        supSpdSum += (p0.supportSpeedPct / kMultSelf) * rate;
+                        supTSpdSum += (p0.supportTroopSpeedPct / kMultSelf) * rate;
+                    }
                     gkSum += Math.floor(baseGk * rate);
                     rrSum += Math.round((baseRr / kMultSelf) * rate * 10) / 10;
-                    continue;
+                } else {
+                    mirrorTSum += pi.tMult;
+                    mirrorGSum += pi.gMult;
+                    if (pi.isSupportAura) {
+                        supTSum += pi.supportTMult;
+                        supGSum += pi.supportGMult;
+                    }
+                    if (pi.isPassive || pi.isAttackLead || p0.isAttackLead) {
+                        spdSum += pi.speedPct;
+                        tSpdSum += pi.troopSpeedPct;
+                    }
+                    if (pi.isPassive && pi.isSupportAura) {
+                        supSpdSum += pi.supportSpeedPct;
+                        supTSpdSum += pi.supportTroopSpeedPct;
+                    }
+                    gkSum += (gki && gki.bonus) || 0;
+                    rrSum += (rri && rri.addSpeed) || 0;
+                }
+                continue;
+            }
+
+            if (pi.isAttackLead && !pi.isPassive) {
+                activeAttackList.push({ tMult: pi.tMult, gMult: pi.gMult, speedPct: pi.speedPct, troopSpeedPct: pi.troopSpeedPct });
+            } else {
+                passiveTSum += pi.tMult;
+                passiveGSum += pi.gMult;
+                if (pi.isPassive) {
+                    spdSum += pi.speedPct;
+                    tSpdSum += pi.troopSpeedPct;
                 }
             }
 
-            tSum += pi.tMult;
-            gSum += pi.gMult;
-            if (pi.isPassive || pi.isAttackLead) {
-                spdSum += pi.speedPct;
-                tSpdSum += pi.troopSpeedPct;
+            if (pi.isSupportAura) {
+                supTSum += pi.supportTMult;
+                supGSum += pi.supportGMult;
+            }
+            if (pi.isPassive && pi.isSupportAura) {
+                supSpdSum += pi.supportSpeedPct;
+                supTSpdSum += pi.supportTroopSpeedPct;
             }
             gkSum += (gki && gki.bonus) || 0;
             rrSum += (rri && rri.addSpeed) || 0;
         }
+
+        var activeT = 0, activeG = 0, activeSpd = 0, activeTSpd = 0;
+        if (activeAttackList.length > 0) {
+            if (isHa) {
+                activeAttackList.forEach(function(a) {
+                    activeT += a.tMult;
+                    activeG += a.gMult;
+                    activeSpd += a.speedPct;
+                    activeTSpd += a.troopSpeedPct;
+                });
+            } else {
+                activeAttackList.sort(function(a, b) {
+                    var scA = targetTroopData ? (a.tMult * 1000 + a.gMult) : (a.gMult * 1000 + a.tMult);
+                    var scB = targetTroopData ? (b.tMult * 1000 + b.gMult) : (b.gMult * 1000 + b.tMult);
+                    return scB - scA;
+                });
+                activeT = activeAttackList[0].tMult;
+                activeG = activeAttackList[0].gMult;
+                activeSpd = activeAttackList[0].speedPct;
+                activeTSpd = activeAttackList[0].troopSpeedPct;
+            }
+        }
+
+        var tSum = passiveTSum + mirrorTSum + activeT;
+        var gSum = passiveGSum + mirrorGSum + activeG;
+        spdSum += activeSpd;
+        tSpdSum += activeTSpd;
 
         return {
             tMult: tSum,
             gMult: gSum,
             speedPct: spdSum,
             troopSpeedPct: tSpdSum,
+            supportTMult: supTSum,
+            supportGMult: supGSum,
+            supportSpeedPct: supSpdSum,
+            supportTroopSpeedPct: supTSpdSum,
             firstTMult: p0.tMult,
             firstGMult: p0.gMult,
             firstSpeedPct: firstIsPassiveSpd ? p0.speedPct : 0,
             firstTroopSpeedPct: firstIsPassiveSpd ? p0.troopSpeedPct : 0,
+            firstSupportTMult: p0.supportTMult,
+            firstSupportGMult: p0.supportGMult,
+            firstSupportSpeedPct: firstIsPassiveSpd ? p0.supportSpeedPct : 0,
+            firstSupportTroopSpeedPct: firstIsPassiveSpd ? p0.supportTroopSpeedPct : 0,
             rawGekirei: gkSum,
             firstGekirei: baseGk,
             rawRairei: rrSum,
             firstRairei: baseRr,
             isAttackLead: p0.isAttackLead,
             isManualSupport: p0.isManualSupport,
-            isPassiveSupport: (!p0.isAttackLead && !p0.isManualSupport && (tSum > 0 || gSum > 0 || gkSum > 0 || spdSum > 0 || rrSum > 0)),
+            isPassiveSupport: (!p0.isAttackLead && !p0.isManualSupport && (supTSum > 0 || supGSum > 0 || gkSum > 0 || supSpdSum > 0 || supTSpdSum > 0 || rrSum > 0)),
             isPassiveFirstSpeed: firstIsPassiveSpd,
             isGekirei: (gkSum > 0),
             isRairei: (rrSum > 0),
@@ -489,12 +619,6 @@ window.HokubatsuEngine = (function() {
         };
     }
 
-    // =========================================================================
-    // 一般武将を副将にセットした時の第1スキル評価
-    // 1. 副将時は覚醒無効（覚:）のため、覚醒対象スキルなら覚醒倍率（3〜4倍）で割り戻す
-    // 2. 兵科限定（「騎兵科の兵士・武将」等）が対象主将の兵科（mSoldierKey）に一致するか判定
-    // 3. レアリティ別発動倍率（SL80/L70/UR60/SR50/R40）＋コスト変動比を適用
-    // =========================================================================
     function buildGeneralAdjutantCandidateForMaster(gCard, entry, primaryTroop, weatherObj) {
         if (!gCard || SharedDB.isHaBusho(gCard) || SharedDB.isMirrorCard(gCard.name)) return null;
         var skills = gCard.skills || [];
@@ -509,7 +633,7 @@ window.HokubatsuEngine = (function() {
             sName.indexOf('副攻:') === 0 ||
             sName.indexOf('攻防:') === 0 ||
             sName.indexOf('副攻防:') === 0 ||
-            /(?:自身の攻撃力|この武将の攻撃力|全滅時も発動|討伐ゲージ|持ち帰る資源)/.test(sDesc)
+            /(?:自身の攻撃力|この武将の攻撃力|全滅時も発動|討伐ゲージ|持ち帰る資源|強襲時)/.test(sDesc)
         );
 
         var isSupportRole = (entry.inLead && entry.leadSlot && entry.leadSlot.role !== 'ACE') ||
@@ -527,19 +651,24 @@ window.HokubatsuEngine = (function() {
         var mSoldierKey = entry.card ? getCardSoldierKeyHoku(entry.card) : null;
         var mOrigCost = entry.card ? SharedDB.safeNum(entry.card.originalCost !== undefined ? entry.card.originalCost : entry.card.cost, 4.5) : 4.5;
 
-        // 副将時は覚醒無効のため、第1スキルが覚醒対象なら覚醒倍率（3〜4倍）で割って素の値に戻す
         var awakeInfo = SharedDB.getAwakeningInfo(gCard);
         var awakeDiv = (awakeInfo.hasAwakening && awakeInfo.isFirstSkillTarget && awakeInfo.multiplier > 1.0) ? awakeInfo.multiplier : 1.0;
         var costRatio = SharedDB.calcCostAdjustedRatio(s0, SharedDB.safeNum(gCard.cost, 4.5), mOrigCost);
 
-        var pLead = parseHokuSkill(s0, primaryTroop, w, mSoldierKey);
+        var axeTroop = HokubatsuDB.HOKUBATSU_TROOPS.AXE;
+        var hammerTroop = HokubatsuDB.HOKUBATSU_TROOPS.HAMMER;
+        var pAxe = parseHokuSkill(s0, axeTroop, w, mSoldierKey);
+        var pHam = parseHokuSkill(s0, hammerTroop, w, mSoldierKey);
+        var pLead = (primaryTroop && primaryTroop.base === '錘兵') ? pHam : pAxe;
         var pSolo = parseHokuSkill(s0, null, w, mSoldierKey);
 
-        var bestLeadT = (pLead.tMult / awakeDiv) * adjRatio * costRatio;
-        var bestLeadG = (pLead.gMult / awakeDiv) * adjRatio * costRatio;
-        var bestLeadSpd = pLead.isPassive ? (((pLead.troopSpeedPct || pLead.speedPct) / awakeDiv) * adjRatio * costRatio) : 0;
-        var bestSoloG = (pSolo.gMult / awakeDiv) * adjRatio * costRatio;
-        var bestSoloSpd = pSolo.isPassive ? ((pSolo.speedPct / awakeDiv) * adjRatio * costRatio) : 0;
+        var bestAxeT = ((isSupportRole ? pAxe.supportTMult : pAxe.tMult) / awakeDiv) * adjRatio * costRatio;
+        var bestHamT = ((isSupportRole ? pHam.supportTMult : pHam.tMult) / awakeDiv) * adjRatio * costRatio;
+        var bestLeadT = (primaryTroop && primaryTroop.base === '錘兵') ? bestHamT : bestAxeT;
+        var bestLeadG = ((isSupportRole ? pLead.supportGMult : pLead.gMult) / awakeDiv) * adjRatio * costRatio;
+        var bestLeadSpd = (pLead.isPassive && pLead.isSupportAura) ? ((pLead.supportTroopSpeedPct / awakeDiv) * adjRatio * costRatio) : 0;
+        var bestSoloG = ((isSupportRole ? pSolo.supportGMult : pSolo.gMult) / awakeDiv) * adjRatio * costRatio;
+        var bestSoloSpd = (pSolo.isPassive && pSolo.isSupportAura) ? ((pSolo.supportSpeedPct / awakeDiv) * adjRatio * costRatio) : 0;
         var mustBeSameBase = pLead.mustBeSameBase && pSolo.mustBeSameBase;
         var isPassiveFirst = pLead.isPassive || pSolo.isPassive;
 
@@ -585,8 +714,7 @@ window.HokubatsuEngine = (function() {
                 genRaw: genRaw,
                 label: labelBadge,
                 genStats: {
-                    leadT: 0,
-                    leadG: 0,
+                    leadT: 0, leadAxeT: 0, leadHamT: 0, leadG: 0,
                     leadSpd: (entry.inLead && entry.leadSlot && entry.leadSlot.role === 'SPEED') ? bestLeadSpd : 0,
                     soloG: 0,
                     soloSpd: (entry.inSolo && entry.soloSlot && entry.soloSlot.role === 'SPEED') ? bestSoloSpd : 0,
@@ -598,7 +726,10 @@ window.HokubatsuEngine = (function() {
 
         if (entry.bestRank === 1 && !isSupportRole) {
             if (entry.inLead) {
-                genTMult += bestLeadT;
+                var targetAceT = (entry.inLeadAxe && !entry.inLeadHam) ? bestAxeT
+                               : (entry.inLeadHam && !entry.inLeadAxe) ? bestHamT
+                               : Math.max(bestAxeT, bestHamT);
+                genTMult += targetAceT;
                 genGMult += bestLeadG;
             }
             if (entry.inSolo) {
@@ -639,6 +770,8 @@ window.HokubatsuEngine = (function() {
             label: labelBadge,
             genStats: {
                 leadT: entry.inLead ? bestLeadT : 0,
+                leadAxeT: entry.inLead ? bestAxeT : 0,
+                leadHamT: entry.inLead ? bestHamT : 0,
                 leadG: entry.inLead ? bestLeadG : 0,
                 leadSpd: entry.inLead ? bestLeadSpd : 0,
                 soloG: entry.inSolo ? bestSoloG : 0,
@@ -718,6 +851,8 @@ window.HokubatsuEngine = (function() {
                     card: slot.card,
                     bestRank: rank,
                     inLead: false,
+                    inLeadAxe: false,
+                    inLeadHam: false,
                     inSolo: false,
                     leadSlot: null,
                     soloSlot: null,
@@ -728,7 +863,18 @@ window.HokubatsuEngine = (function() {
             if (rank < entry.bestRank) entry.bestRank = rank;
             if (setType === 'LEAD') {
                 entry.inLead = true;
-                entry.leadSlot = slot;
+                if (slot.aceTroopKey === 'AXE') entry.inLeadAxe = true;
+                if (slot.aceTroopKey === 'HAMMER') entry.inLeadHam = true;
+                if (!entry.leadSlot || rank < (ROLE_RANK[entry.leadSlot.role] || 4)) {
+                    entry.leadSlot = slot;
+                } else {
+                    entry.leadSlot = Object.assign({}, entry.leadSlot, {
+                        firstAxeTMult: Math.max(SharedDB.safeNum(entry.leadSlot.firstAxeTMult, 0), SharedDB.safeNum(slot.firstAxeTMult, 0)),
+                        firstHamTMult: Math.max(SharedDB.safeNum(entry.leadSlot.firstHamTMult, 0), SharedDB.safeNum(slot.firstHamTMult, 0)),
+                        firstTMult: Math.max(SharedDB.safeNum(entry.leadSlot.firstTMult, 0), SharedDB.safeNum(slot.firstTMult, 0)),
+                        firstGMult: Math.max(SharedDB.safeNum(entry.leadSlot.firstGMult, 0), SharedDB.safeNum(slot.firstGMult, 0))
+                    });
+                }
             } else {
                 entry.inSolo = true;
                 entry.soloSlot = slot;
@@ -747,7 +893,7 @@ window.HokubatsuEngine = (function() {
 
             if (entry.inLead && entry.leadSlot) {
                 var ls = entry.leadSlot;
-                var firstLeadT = SharedDB.safeNum(ls.firstTMult, 0) / kMult;
+                var firstLeadT = Math.max(SharedDB.safeNum(ls.firstAxeTMult, 0), SharedDB.safeNum(ls.firstHamTMult, 0), SharedDB.safeNum(ls.firstTMult, 0)) / kMult;
                 var firstLeadG = SharedDB.safeNum(ls.firstGMult, 0) / kMult;
                 impact += (15500000 * (firstLeadT / 100)) + (SharedDB.safeNum(mCard.baseAttack, 1000) * (firstLeadG / 100));
             }
@@ -772,7 +918,7 @@ window.HokubatsuEngine = (function() {
         unifiedMasters.forEach(function(entry) {
             var uid = entry.card.uniqueId;
             assignedMap[uid] = [];
-            leadAddedStatsMap[uid] = { tBuff: 0, gBuff: 0, spdPct: 0, gkAdd: 0, rrAdd: 0, atkBonus: 0, spdBonus: 0 };
+            leadAddedStatsMap[uid] = { tBuff: 0, axeTBuff: 0, hamTBuff: 0, gBuff: 0, spdPct: 0, gkAdd: 0, rrAdd: 0, atkBonus: 0, spdBonus: 0 };
             soloAddedStatsMap[uid] = { tBuff: 0, gBuff: 0, spdPct: 0, gkAdd: 0, rrAdd: 0, atkBonus: 0, spdBonus: 0 };
         });
 
@@ -789,12 +935,18 @@ window.HokubatsuEngine = (function() {
                 leadAddedStatsMap[uid].spdBonus += spdB;
                 if (fkObj.isGeneralSkill && fkObj.genStats) {
                     leadAddedStatsMap[uid].tBuff += SharedDB.safeNum(fkObj.genStats.leadT, 0);
+                    leadAddedStatsMap[uid].axeTBuff += SharedDB.safeNum(fkObj.genStats.leadAxeT, 0);
+                    leadAddedStatsMap[uid].hamTBuff += SharedDB.safeNum(fkObj.genStats.leadHamT, 0);
                     leadAddedStatsMap[uid].gBuff += SharedDB.safeNum(fkObj.genStats.leadG, 0);
                     leadAddedStatsMap[uid].spdPct += SharedDB.safeNum(fkObj.genStats.leadSpd, 0);
                 } else if (rRate > 0) {
+                    var fAxe = (ls.firstAxeTMult !== undefined) ? SharedDB.safeNum(ls.firstAxeTMult, 0) : SharedDB.safeNum(ls.firstTMult, 0);
+                    var fHam = (ls.firstHamTMult !== undefined) ? SharedDB.safeNum(ls.firstHamTMult, 0) : SharedDB.safeNum(ls.firstTMult, 0);
                     leadAddedStatsMap[uid].tBuff += (SharedDB.safeNum(ls.firstTMult, 0) / kMult) * rRate;
+                    leadAddedStatsMap[uid].axeTBuff += (fAxe / kMult) * rRate;
+                    leadAddedStatsMap[uid].hamTBuff += (fHam / kMult) * rRate;
                     leadAddedStatsMap[uid].gBuff += (SharedDB.safeNum(ls.firstGMult, 0) / kMult) * rRate;
-                    leadAddedStatsMap[uid].spdPct += (SharedDB.safeNum(ls.firstTroopSpeedPct || ls.firstSpeedPct, 0) / kMult) * rRate;
+                    leadAddedStatsMap[uid].spdPct += (SharedDB.safeNum(ls.firstTroopSpeedPct, 0) / kMult) * rRate;
                     leadAddedStatsMap[uid].gkAdd += Math.floor(SharedDB.safeNum(ls.firstGekirei, 0) * rRate);
                     leadAddedStatsMap[uid].rrAdd += Math.round((SharedDB.safeNum(ls.firstRairei, 0) / kMult) * rRate * 100) / 100;
                 }
@@ -821,7 +973,6 @@ window.HokubatsuEngine = (function() {
         var priorityMasters = unifiedMasters.filter(function(e) { return e.bestRank <= 3; });
         var speedOnlyMasters = unifiedMasters.filter(function(e) { return e.bestRank === 4; });
 
-        // 【現在の副将のまま計算モード】主将の fukusho 配列から1回だけ加算（2重加算防止＆帝仙鏡100%＆一般副将レアリティ倍率対応）
         if (!isReassignMode) {
             unifiedMasters.forEach(function(entry) {
                 var mCard = entry.card;
@@ -956,7 +1107,7 @@ window.HokubatsuEngine = (function() {
             var ls = entry.inLead ? entry.leadSlot : null;
             var ss = entry.inSolo ? entry.soloSlot : null;
 
-            var firstLeadT = ls ? (SharedDB.safeNum(ls.firstTMult, 0) / kMult) : 0;
+            var firstLeadT = ls ? (Math.max(SharedDB.safeNum(ls.firstAxeTMult, 0), SharedDB.safeNum(ls.firstHamTMult, 0), SharedDB.safeNum(ls.firstTMult, 0)) / kMult) : 0;
             var firstLeadG = ls ? (SharedDB.safeNum(ls.firstGMult, 0) / kMult) : 0;
             var firstSoloG = ss ? (SharedDB.safeNum(ss.firstGMult, 0) / kMult) : 0;
             var firstSoloGk = ss ? SharedDB.safeNum(ss.firstGekirei, 0) : 0;
@@ -1020,7 +1171,7 @@ window.HokubatsuEngine = (function() {
             var ls = entry.inLead ? entry.leadSlot : null;
             var ss = entry.inSolo ? entry.soloSlot : null;
 
-            var firstLeadSpd = ls ? (SharedDB.safeNum(ls.firstTroopSpeedPct || ls.firstSpeedPct, 0) / kMult) : 0;
+            var firstLeadSpd = ls ? (SharedDB.safeNum(ls.firstTroopSpeedPct, 0) / kMult) : 0;
             var firstSoloSpd = ss ? (SharedDB.safeNum(ss.firstSpeedPct, 0) / kMult) : 0;
             var firstSoloRr = ss ? (SharedDB.safeNum(ss.firstRairei, 0) / kMult) : 0;
             var hasCopyableSpeed = (firstLeadSpd > 0 || firstSoloSpd > 0 || firstSoloRr > 0);
@@ -1106,19 +1257,24 @@ window.HokubatsuEngine = (function() {
         var hammerTroop = HokubatsuDB.HOKUBATSU_TROOPS.HAMMER;
         var troopCount = setup.troopCount;
 
-        setup.leadAceSummaries.forEach(function(s) {
+        (setup.leadAxeAceSummaries || []).forEach(function(s) {
             var ace = s.item;
-            var adj = setup.unifiedAdj.leadAddedStatsMap[ace.card.uniqueId] || { tBuff: 0, gBuff: 0, spdPct: 0, atkBonus: 0 };
+            var adj = setup.unifiedAdj.leadAddedStatsMap[ace.card.uniqueId] || { axeTBuff: 0, gBuff: 0, atkBonus: 0 };
             var effGenAtk = SharedDB.safeNum(ace.card.baseAttack, 1000) + adj.atkBonus;
+            var totAxeMult = ace.evAxe.tMult + SharedDB.safeNum(adj.axeTBuff, 0) + setup.leadSupportTroopBuffAxe + leadGoTotal;
+            var genMult = ace.evAxe.gMult + adj.gBuff + leadGoTotal;
+            s.totMult = totAxeMult;
+            s.dmg = Math.floor((axeTroop.attack * troopCount * (1 + totAxeMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
+        });
 
-            var totAxeMult = ace.evAxe.tMult + adj.tBuff + setup.leadSupportTroopBuffAxe + leadGoTotal;
-            var totHamMult = ace.evHam.tMult + adj.tBuff + setup.leadSupportTroopBuffHam + leadGoTotal;
-            var genMult = ace.evSel.gMult + adj.gBuff + leadGoTotal;
-
-            s.totAxeMult = totAxeMult;
-            s.totHamMult = totHamMult;
-            s.dmgAxe = Math.floor((axeTroop.attack * troopCount * (1 + totAxeMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
-            s.dmgHam = Math.floor((hammerTroop.attack * troopCount * (1 + totHamMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
+        (setup.leadHammerAceSummaries || []).forEach(function(s) {
+            var ace = s.item;
+            var adj = setup.unifiedAdj.leadAddedStatsMap[ace.card.uniqueId] || { hamTBuff: 0, gBuff: 0, atkBonus: 0 };
+            var effGenAtk = SharedDB.safeNum(ace.card.baseAttack, 1000) + adj.atkBonus;
+            var totHamMult = ace.evHam.tMult + SharedDB.safeNum(adj.hamTBuff, 0) + setup.leadSupportTroopBuffHam + leadGoTotal;
+            var genMult = ace.evHam.gMult + adj.gBuff + leadGoTotal;
+            s.totMult = totHamMult;
+            s.dmg = Math.floor((hammerTroop.attack * troopCount * (1 + totHamMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
         });
 
         setup.soloAceSummaries.forEach(function(s) {
@@ -1140,7 +1296,7 @@ window.HokubatsuEngine = (function() {
             var uCards = AppCards.userCards;
             if (!uCards || uCards.length === 0) return;
             var wMeta = WEATHER_META[currentWeather] || WEATHER_META.SUN;
-            AppCards.setStatusLog("北伐統合デッキ最適化計算中... (" + uCards.length + "枚・天候[" + wMeta.label + "]・副将分離評価)");
+            AppCards.setStatusLog("北伐統合デッキ最適化計算中... (" + uCards.length + "枚・天候[" + wMeta.label + "])");
 
             var elTroop = document.getElementById('hokuLeadTroop');
             var elAdjMode = document.getElementById('hokuAdjutantMode');
@@ -1162,7 +1318,6 @@ window.HokubatsuEngine = (function() {
             var allMirrorPool = unifiedPools.mirrorPool;
             var allGeneralPool = unifiedPools.generalPool;
 
-            // 「現在の副将のまま計算 (CURRENT)」時に、既に装着されている帝仙鏡(コスト1化)と副将バフ・速度を事前算出
             var currentEffectiveCostMap = Object.create(null);
             var currentHasTeisenMap = Object.create(null);
             var preExistingLeadStatsMap = Object.create(null);
@@ -1178,18 +1333,22 @@ window.HokubatsuEngine = (function() {
                     currentHasTeisenMap[c.uniqueId] = false;
                 }
 
-                preExistingLeadStatsMap[c.uniqueId] = { tBuff: 0, gBuff: 0, spdPct: 0, atkBonus: 0 };
+                preExistingLeadStatsMap[c.uniqueId] = { tBuff: 0, axeTBuff: 0, hamTBuff: 0, gBuff: 0, spdPct: 0, atkBonus: 0 };
                 preExistingSoloStatsMap[c.uniqueId] = { gBuff: 0, spdPct: 0, gkAdd: 0, rrAdd: 0, atkBonus: 0 };
 
                 if (!isReassign && !SharedDB.isHaBusho(c) && Array.isArray(c.fukusho) && c.fukusho.length > 0) {
                     var cSol = getCardSoldierKeyHoku(c);
                     var kMultC = getKakuseiMult(c);
-                    var evLeadC = evaluateCardHoku(c, primaryTroop, 'SL', 4.5, true, currentWeather, cSol);
+                    var evAxeC = evaluateCardHoku(c, axeTroop, 'SL', 4.5, true, currentWeather, cSol);
+                    var evHamC = evaluateCardHoku(c, hammerTroop, 'SL', 4.5, true, currentWeather, cSol);
+                    var evLeadC = (selectedTroopKey === 'HAMMER') ? evHamC : evAxeC;
                     var evSoloC = evaluateCardHoku(c, null, 'SL', 4.5, true, currentWeather, cSol);
                     var dummyEntry = {
                         card: c,
                         bestRank: (evLeadC.isAttackLead || evSoloC.isAttackLead) ? 1 : 2,
                         inLead: true,
+                        inLeadAxe: true,
+                        inLeadHam: true,
                         inSolo: true,
                         leadSlot: { role: evLeadC.isAttackLead ? 'ACE' : 'FRONT' },
                         soloSlot: { role: evSoloC.isAttackLead ? 'ACE' : 'FRONT' }
@@ -1204,18 +1363,22 @@ window.HokubatsuEngine = (function() {
 
                         if (inf || isTeisenFk) {
                             var rate = (isTeisenFk ? 100 : SharedDB.calcAdjutantEffectiveCopyRate(c, rawFk, inf)) / 100;
-                            preExistingLeadStatsMap[c.uniqueId].tBuff += (SharedDB.safeNum(evLeadC.firstTMult, 0) / kMultC) * rate;
-                            preExistingLeadStatsMap[c.uniqueId].gBuff += (SharedDB.safeNum(evLeadC.firstGMult, 0) / kMultC) * rate;
-                            preExistingLeadStatsMap[c.uniqueId].spdPct += (SharedDB.safeNum(evLeadC.firstTroopSpeedPct || evLeadC.firstSpeedPct, 0) / kMultC) * rate;
+                            preExistingLeadStatsMap[c.uniqueId].axeTBuff += (SharedDB.safeNum(evAxeC.isAttackLead ? evAxeC.firstTMult : evAxeC.firstSupportTMult, 0) / kMultC) * rate;
+                            preExistingLeadStatsMap[c.uniqueId].hamTBuff += (SharedDB.safeNum(evHamC.isAttackLead ? evHamC.firstTMult : evHamC.firstSupportTMult, 0) / kMultC) * rate;
+                            preExistingLeadStatsMap[c.uniqueId].tBuff += (SharedDB.safeNum(evLeadC.isAttackLead ? evLeadC.firstTMult : evLeadC.firstSupportTMult, 0) / kMultC) * rate;
+                            preExistingLeadStatsMap[c.uniqueId].gBuff += (SharedDB.safeNum(evLeadC.isAttackLead ? evLeadC.firstGMult : evLeadC.firstSupportGMult, 0) / kMultC) * rate;
+                            preExistingLeadStatsMap[c.uniqueId].spdPct += (SharedDB.safeNum(evLeadC.firstSupportTroopSpeedPct, 0) / kMultC) * rate;
 
-                            preExistingSoloStatsMap[c.uniqueId].gBuff += (SharedDB.safeNum(evSoloC.firstGMult, 0) / kMultC) * rate;
-                            preExistingSoloStatsMap[c.uniqueId].spdPct += (SharedDB.safeNum(evSoloC.firstSpeedPct, 0) / kMultC) * rate;
+                            preExistingSoloStatsMap[c.uniqueId].gBuff += (SharedDB.safeNum(evSoloC.isAttackLead ? evSoloC.firstGMult : evSoloC.firstSupportGMult, 0) / kMultC) * rate;
+                            preExistingSoloStatsMap[c.uniqueId].spdPct += (SharedDB.safeNum(evSoloC.firstSupportSpeedPct, 0) / kMultC) * rate;
                             preExistingSoloStatsMap[c.uniqueId].gkAdd += Math.floor(SharedDB.safeNum(evSoloC.firstGekirei, 0) * rate);
                             preExistingSoloStatsMap[c.uniqueId].rrAdd += Math.round((SharedDB.safeNum(evSoloC.firstRairei, 0) / kMultC) * rate * 100) / 100;
                         } else {
                             var gCand = buildGeneralAdjutantCandidateForMaster(rawFk, dummyEntry, primaryTroop, currentWeather);
                             if (gCand && gCand.genStats) {
                                 preExistingLeadStatsMap[c.uniqueId].tBuff += SharedDB.safeNum(gCand.genStats.leadT, 0);
+                                preExistingLeadStatsMap[c.uniqueId].axeTBuff += SharedDB.safeNum(gCand.genStats.leadAxeT, 0);
+                                preExistingLeadStatsMap[c.uniqueId].hamTBuff += SharedDB.safeNum(gCand.genStats.leadHamT, 0);
                                 preExistingLeadStatsMap[c.uniqueId].gBuff += SharedDB.safeNum(gCand.genStats.leadG, 0);
                                 preExistingLeadStatsMap[c.uniqueId].spdPct += SharedDB.safeNum(gCand.genStats.leadSpd, 0);
 
@@ -1250,7 +1413,8 @@ window.HokubatsuEngine = (function() {
                 var usedTeisenIds = new Set();
                 var preTeisenMap = Object.create(null);
 
-                var leadAceCandidates = [];
+                var leadAxeAceCandidates = [];
+                var leadHammerAceCandidates = [];
                 var leadGlobalSupportPool = [];
                 var leadBoundSupportPool = [];
                 var leadSpeedPool = [];
@@ -1270,50 +1434,83 @@ window.HokubatsuEngine = (function() {
                     var evSel = (selectedTroopKey === 'HAMMER') ? evHam : evAxe;
 
                     var curLeadAdj = !isReassign ? preExistingLeadStatsMap[c.uniqueId] : null;
+                    var ovLeadAdj = (leadAdjOverrideMap && leadAdjOverrideMap[c.uniqueId]) ? leadAdjOverrideMap[c.uniqueId] : null;
 
-                    if ((evAxe.isAttackLead || evHam.isAttackLead) && !evSel.isManualSupport && !evSel.isPassiveSupport) {
-                        if (evAxe.tMult > 0 || evHam.tMult > 0) {
-                            var exLT = curLeadAdj ? curLeadAdj.tBuff : 0;
-                            var exLG = curLeadAdj ? curLeadAdj.gBuff : 0;
-                            var exLAtk = curLeadAdj ? curLeadAdj.atkBonus : 0;
-                            var scoreAxe = axeTroop.attack * troopCount * (1 + (evAxe.tMult + exLT) / 100) + (SharedDB.safeNum(c.baseAttack, 1000) + exLAtk) * (1 + (evAxe.gMult + exLG) / 100);
-                            var scoreHam = hammerTroop.attack * troopCount * (1 + (evHam.tMult + exLT) / 100) + (SharedDB.safeNum(c.baseAttack, 1000) + exLAtk) * (1 + (evHam.gMult + exLG) / 100);
-                            var combinedScore = (selectedTroopKey === 'HAMMER')
-                                ? (scoreHam * 0.65 + scoreAxe * 0.35)
-                                : (scoreAxe * 0.65 + scoreHam * 0.35);
+                    // 戦斧兵（斧兵）専用エース候補：実際に斧兵への兵士攻撃バフ(evAxe.tMult > 0)を持つ武将のみ
+                    if (evAxe.isAttackLead && !evAxe.isManualSupport && !evAxe.isPassiveSupport && evAxe.tMult > 0) {
+                        var exAxeT = ovLeadAdj ? SharedDB.safeNum(ovLeadAdj.axeTBuff, 0)
+                                   : (!isReassign && curLeadAdj ? curLeadAdj.axeTBuff : (hasAdjSlot ? (evAxe.firstTMult / kSelf) * estRatio : 0));
+                        var exAxeG = ovLeadAdj ? SharedDB.safeNum(ovLeadAdj.gBuff, 0)
+                                   : (!isReassign && curLeadAdj ? curLeadAdj.gBuff : (hasAdjSlot ? (evAxe.firstGMult / kSelf) * estRatio : 0));
+                        var exAxeAtk = ovLeadAdj ? SharedDB.safeNum(ovLeadAdj.atkBonus, 0)
+                                     : (curLeadAdj ? curLeadAdj.atkBonus : 0);
+                        var scoreAxeOnly = axeTroop.attack * troopCount * (1 + (evAxe.tMult + exAxeT) / 100) +
+                                           (SharedDB.safeNum(c.baseAttack, 1000) + exAxeAtk) * (1 + (evAxe.gMult + exAxeG) / 100);
 
-                            var bestFirstT = Math.max(evAxe.firstTMult, evHam.firstTMult);
-                            var bestFirstG = Math.max(evAxe.firstGMult, evHam.firstGMult);
-
-                            leadAceCandidates.push({
-                                card: c,
-                                role: 'ACE',
-                                effectiveCost: cost,
-                                hasTeisenkyo: hasCurTeisen,
-                                evAxe: evAxe,
-                                evHam: evHam,
-                                evSel: evSel,
-                                firstTMult: bestFirstT,
-                                firstGMult: bestFirstG,
-                                firstSpeedPct: evSel.firstSpeedPct,
-                                firstTroopSpeedPct: evSel.firstTroopSpeedPct,
-                                firstGekirei: 0,
-                                firstRairei: 0,
-                                scoreValue: combinedScore
-                            });
-                        }
+                        leadAxeAceCandidates.push({
+                            card: c,
+                            role: 'ACE',
+                            aceTroopKey: 'AXE',
+                            effectiveCost: cost,
+                            hasTeisenkyo: hasCurTeisen,
+                            evAxe: evAxe,
+                            evHam: evHam,
+                            evSel: evAxe,
+                            firstTMult: evAxe.firstTMult,
+                            firstAxeTMult: evAxe.firstTMult,
+                            firstHamTMult: evHam.firstTMult,
+                            firstGMult: evAxe.firstGMult,
+                            firstSpeedPct: evAxe.firstSpeedPct,
+                            firstTroopSpeedPct: evAxe.firstTroopSpeedPct,
+                            firstGekirei: 0,
+                            firstRairei: 0,
+                            scoreValue: scoreAxeOnly
+                        });
                     }
 
-                    if (!evSel.isAttackLead && (evAxe.tMult > 0 || evHam.tMult > 0)) {
+                    // 大錘兵（錘兵）専用エース候補：実際に錘兵への兵士攻撃バフ(evHam.tMult > 0)を持つ武将のみ
+                    if (evHam.isAttackLead && !evHam.isManualSupport && !evHam.isPassiveSupport && evHam.tMult > 0) {
+                        var exHamT = ovLeadAdj ? SharedDB.safeNum(ovLeadAdj.hamTBuff, 0)
+                                   : (!isReassign && curLeadAdj ? curLeadAdj.hamTBuff : (hasAdjSlot ? (evHam.firstTMult / kSelf) * estRatio : 0));
+                        var exHamG = ovLeadAdj ? SharedDB.safeNum(ovLeadAdj.gBuff, 0)
+                                   : (!isReassign && curLeadAdj ? curLeadAdj.gBuff : (hasAdjSlot ? (evHam.firstGMult / kSelf) * estRatio : 0));
+                        var exHamAtk = ovLeadAdj ? SharedDB.safeNum(ovLeadAdj.atkBonus, 0)
+                                     : (curLeadAdj ? curLeadAdj.atkBonus : 0);
+                        var scoreHamOnly = hammerTroop.attack * troopCount * (1 + (evHam.tMult + exHamT) / 100) +
+                                           (SharedDB.safeNum(c.baseAttack, 1000) + exHamAtk) * (1 + (evHam.gMult + exHamG) / 100);
+
+                        leadHammerAceCandidates.push({
+                            card: c,
+                            role: 'ACE',
+                            aceTroopKey: 'HAMMER',
+                            effectiveCost: cost,
+                            hasTeisenkyo: hasCurTeisen,
+                            evAxe: evAxe,
+                            evHam: evHam,
+                            evSel: evHam,
+                            firstTMult: evHam.firstTMult,
+                            firstAxeTMult: evAxe.firstTMult,
+                            firstHamTMult: evHam.firstTMult,
+                            firstGMult: evHam.firstGMult,
+                            firstSpeedPct: evHam.firstSpeedPct,
+                            firstTroopSpeedPct: evHam.firstTroopSpeedPct,
+                            firstGekirei: 0,
+                            firstRairei: 0,
+                            scoreValue: scoreHamOnly
+                        });
+                    }
+
+                    // 引率 前衛・後衛サポート：掩護オーラ攻撃バフ(supportTMult)を持つ武将のみ
+                    if (!evSel.isAttackLead && (evAxe.supportTMult > 0 || evHam.supportTMult > 0)) {
                         var baseSupScore = (selectedTroopKey === 'HAMMER')
-                            ? (evHam.tMult * 0.65 + evAxe.tMult * 0.35)
-                            : (evAxe.tMult * 0.65 + evHam.tMult * 0.35);
-                        var bestSupFirstT = Math.max(evAxe.firstTMult, evHam.firstTMult);
-                        var bestSupFirstG = Math.max(evAxe.firstGMult, evHam.firstGMult);
+                            ? (evHam.supportTMult * 0.65 + evAxe.supportTMult * 0.35)
+                            : (evAxe.supportTMult * 0.65 + evHam.supportTMult * 0.35);
+                        var bestSupFirstT = Math.max(evAxe.firstSupportTMult, evHam.firstSupportTMult);
+                        var bestSupFirstG = Math.max(evAxe.firstSupportGMult, evHam.firstSupportGMult);
 
                         var adjBonusL = 0;
-                        if (leadAdjOverrideMap && leadAdjOverrideMap[c.uniqueId] !== undefined) {
-                            adjBonusL = SharedDB.safeNum(leadAdjOverrideMap[c.uniqueId].tBuff, 0);
+                        if (ovLeadAdj) {
+                            adjBonusL = SharedDB.safeNum(ovLeadAdj.tBuff, 0);
                         } else if (!isReassign && curLeadAdj) {
                             adjBonusL = curLeadAdj.tBuff;
                         } else if (hasAdjSlot) {
@@ -1329,9 +1526,11 @@ window.HokubatsuEngine = (function() {
                             evHam: evHam,
                             evSel: evSel,
                             firstTMult: bestSupFirstT,
+                            firstAxeTMult: evAxe.firstSupportTMult,
+                            firstHamTMult: evHam.firstSupportTMult,
                             firstGMult: bestSupFirstG,
-                            firstSpeedPct: evSel.firstSpeedPct,
-                            firstTroopSpeedPct: evSel.firstTroopSpeedPct,
+                            firstSpeedPct: evSel.firstSupportSpeedPct,
+                            firstTroopSpeedPct: evSel.firstSupportTroopSpeedPct,
                             firstGekirei: 0,
                             firstRairei: 0,
                             isBound: evSel.mustBeSameBase,
@@ -1346,10 +1545,11 @@ window.HokubatsuEngine = (function() {
                         }
                     }
 
-                    if (!evSel.isAttackLead && evSel.troopSpeedPct > 0) {
-                        var adjSpdL = (leadAdjOverrideMap && leadAdjOverrideMap[c.uniqueId] !== undefined)
-                            ? SharedDB.safeNum(leadAdjOverrideMap[c.uniqueId].spdPct, 0)
-                            : (!isReassign && curLeadAdj ? curLeadAdj.spdPct : (hasAdjSlot ? (evSel.firstTroopSpeedPct / kSelf) * estRatio : 0));
+                    // 引率 速度掩護陣：他部隊へ速度を付与するパッシブ(supportTroopSpeedPct)を持つ武将のみ
+                    if (!evSel.isAttackLead && evSel.supportTroopSpeedPct > 0) {
+                        var adjSpdL = ovLeadAdj
+                            ? SharedDB.safeNum(ovLeadAdj.spdPct, 0)
+                            : (!isReassign && curLeadAdj ? curLeadAdj.spdPct : (hasAdjSlot ? (evSel.firstSupportTroopSpeedPct / kSelf) * estRatio : 0));
 
                         leadSpeedPool.push({
                             card: c,
@@ -1358,14 +1558,16 @@ window.HokubatsuEngine = (function() {
                             cost: cost,
                             hasTeisenkyo: hasCurTeisen,
                             evSel: evSel,
-                            firstTMult: evSel.firstTMult,
-                            firstGMult: evSel.firstGMult,
-                            firstSpeedPct: evSel.firstSpeedPct,
-                            firstTroopSpeedPct: evSel.firstTroopSpeedPct,
+                            firstTMult: 0,
+                            firstAxeTMult: 0,
+                            firstHamTMult: 0,
+                            firstGMult: 0,
+                            firstSpeedPct: evSel.firstSupportSpeedPct,
+                            firstTroopSpeedPct: evSel.firstSupportTroopSpeedPct,
                             firstGekirei: 0,
                             firstRairei: 0,
                             isBound: evSel.mustBeSameBase,
-                            scoreValue: evSel.troopSpeedPct + adjSpdL
+                            scoreValue: evSel.supportTroopSpeedPct + adjSpdL
                         });
                     }
                 }
@@ -1428,7 +1630,6 @@ window.HokubatsuEngine = (function() {
                     var estRatioS = !hasAdjSlotS ? 0 : (sRarity === 'SL' ? initSlCopyRatio : initLCopyRatio);
                     var kSelfS = getKakuseiMult(sc);
 
-                    // 単騎評価（エース候補はその武将自身の兵科 scSol で評価、サポート候補は汎用 null で評価）
                     var evSoloAce = evaluateCardHoku(sc, null, 'SL', 4.5, true, currentWeather, scSol);
                     var evSolo = evaluateCardHoku(sc, null, 'SL', 4.5, true, currentWeather, null);
                     var curSoloAdj = !isReassign ? preExistingSoloStatsMap[sc.uniqueId] : null;
@@ -1458,7 +1659,7 @@ window.HokubatsuEngine = (function() {
                         }
                     }
 
-                    if (!evSolo.isAttackLead && (evSolo.gMult > 0 || evSolo.rawGekirei > 0)) {
+                    if (!evSolo.isAttackLead && (evSolo.supportGMult > 0 || evSolo.rawGekirei > 0)) {
                         var adjGS = 0, adjGkS = 0;
                         if (soloAdjOverrideMap && soloAdjOverrideMap[sc.uniqueId] !== undefined) {
                             adjGS = SharedDB.safeNum(soloAdjOverrideMap[sc.uniqueId].gBuff, 0);
@@ -1468,10 +1669,10 @@ window.HokubatsuEngine = (function() {
                             adjGkS = curSoloAdj.gkAdd;
                         } else if (hasAdjSlotS) {
                             if (evSolo.isGekirei) adjGkS = evSolo.firstGekirei * estRatioS;
-                            else adjGS = (evSolo.firstGMult / kSelfS) * estRatioS;
+                            else adjGS = (evSolo.firstSupportGMult / kSelfS) * estRatioS;
                         }
 
-                        var unifiedSoloSupScore = ((evSolo.rawGekirei + adjGkS) * (1 + estSupportMultBase / 100)) + (350000 * ((evSolo.gMult + adjGS) / 100));
+                        var unifiedSoloSupScore = ((evSolo.rawGekirei + adjGkS) * (1 + estSupportMultBase / 100)) + (350000 * ((evSolo.supportGMult + adjGS) / 100));
                         var soloSupItem = {
                             card: sc,
                             effectiveCost: sCost,
@@ -1479,8 +1680,8 @@ window.HokubatsuEngine = (function() {
                             hasTeisenkyo: hasCurTeisenS,
                             evSolo: evSolo,
                             firstTMult: 0,
-                            firstGMult: evSolo.firstGMult,
-                            firstSpeedPct: evSolo.firstSpeedPct,
+                            firstGMult: evSolo.firstSupportGMult,
+                            firstSpeedPct: evSolo.firstSupportSpeedPct,
                             firstTroopSpeedPct: 0,
                             firstGekirei: evSolo.firstGekirei,
                             firstRairei: 0,
@@ -1496,7 +1697,7 @@ window.HokubatsuEngine = (function() {
                         }
                     }
 
-                    if (!evSolo.isAttackLead && (evSolo.rawRairei > 0 || evSolo.speedPct > 0)) {
+                    if (!evSolo.isAttackLead && (evSolo.rawRairei > 0 || evSolo.supportSpeedPct > 0)) {
                         var adjRrS = 0, adjSpdS = 0;
                         if (soloAdjOverrideMap && soloAdjOverrideMap[sc.uniqueId] !== undefined) {
                             adjRrS = SharedDB.safeNum(soloAdjOverrideMap[sc.uniqueId].rrAdd, 0);
@@ -1506,9 +1707,9 @@ window.HokubatsuEngine = (function() {
                             adjSpdS = curSoloAdj.spdPct;
                         } else if (hasAdjSlotS) {
                             if (evSolo.isRairei) adjRrS = (evSolo.firstRairei / kSelfS) * estRatioS;
-                            else adjSpdS = (evSolo.firstSpeedPct / kSelfS) * estRatioS;
+                            else adjSpdS = (evSolo.firstSupportSpeedPct / kSelfS) * estRatioS;
                         }
-                        var speedContribScore = ((evSolo.rawRairei + adjRrS) * 15) + (35 * ((evSolo.speedPct + adjSpdS) / 100));
+                        var speedContribScore = ((evSolo.rawRairei + adjRrS) * 15) + (35 * ((evSolo.supportSpeedPct + adjSpdS) / 100));
                         soloSpeedPool.push({
                             card: sc,
                             role: 'SPEED',
@@ -1518,7 +1719,7 @@ window.HokubatsuEngine = (function() {
                             evSolo: evSolo,
                             firstTMult: 0,
                             firstGMult: 0,
-                            firstSpeedPct: evSolo.firstSpeedPct,
+                            firstSpeedPct: evSolo.firstSupportSpeedPct,
                             firstTroopSpeedPct: 0,
                             firstGekirei: 0,
                             firstRairei: evSolo.firstRairei,
@@ -1579,17 +1780,33 @@ window.HokubatsuEngine = (function() {
                     blockedForAceNos.add(x.card.cardNo || x.card.uniqueId);
                 });
 
-                leadAceCandidates.sort(function(a, b) { return b.scoreValue - a.scoreValue; });
-                var leadAceUsedIds = new Set(blockedForAceIds);
-                var leadAceUsedNos = new Set(blockedForAceNos);
-                var pickedLeadAces = [];
-                for (var ai = 0; ai < leadAceCandidates.length && pickedLeadAces.length < 5; ai++) {
-                    var la = leadAceCandidates[ai].card;
-                    var laNo = la.cardNo || la.uniqueId;
-                    if (!leadAceUsedIds.has(la.uniqueId) && !leadAceUsedNos.has(laNo)) {
-                        leadAceUsedIds.add(la.uniqueId);
-                        leadAceUsedNos.add(laNo);
-                        pickedLeadAces.push(leadAceCandidates[ai]);
+                // 戦斧兵（斧兵）専用エース 5人を選出
+                leadAxeAceCandidates.sort(function(a, b) { return b.scoreValue - a.scoreValue; });
+                var axeAceUsedIds = new Set(blockedForAceIds);
+                var axeAceUsedNos = new Set(blockedForAceNos);
+                var pickedLeadAxeAces = [];
+                for (var aai = 0; aai < leadAxeAceCandidates.length && pickedLeadAxeAces.length < 5; aai++) {
+                    var laA = leadAxeAceCandidates[aai].card;
+                    var laANo = laA.cardNo || laA.uniqueId;
+                    if (!axeAceUsedIds.has(laA.uniqueId) && !axeAceUsedNos.has(laANo)) {
+                        axeAceUsedIds.add(laA.uniqueId);
+                        axeAceUsedNos.add(laANo);
+                        pickedLeadAxeAces.push(leadAxeAceCandidates[aai]);
+                    }
+                }
+
+                // 大錘兵（錘兵）専用エース 5人を選出
+                leadHammerAceCandidates.sort(function(a, b) { return b.scoreValue - a.scoreValue; });
+                var hamAceUsedIds = new Set(blockedForAceIds);
+                var hamAceUsedNos = new Set(blockedForAceNos);
+                var pickedLeadHammerAces = [];
+                for (var hai = 0; hai < leadHammerAceCandidates.length && pickedLeadHammerAces.length < 5; hai++) {
+                    var laH = leadHammerAceCandidates[hai].card;
+                    var laHNo = laH.cardNo || laH.uniqueId;
+                    if (!hamAceUsedIds.has(laH.uniqueId) && !hamAceUsedNos.has(laHNo)) {
+                        hamAceUsedIds.add(laH.uniqueId);
+                        hamAceUsedNos.add(laHNo);
+                        pickedLeadHammerAces.push(leadHammerAceCandidates[hai]);
                     }
                 }
 
@@ -1610,36 +1827,39 @@ window.HokubatsuEngine = (function() {
                     }
                 }
 
-                var allLeadSlots = pickedLeadAces.concat(pickedLeadFront, pickedLeadBack, pickedLeadSpeed);
+                var allLeadSlots = (selectedTroopKey === 'HAMMER'
+                    ? pickedLeadHammerAces.concat(pickedLeadAxeAces)
+                    : pickedLeadAxeAces.concat(pickedLeadHammerAces)
+                ).concat(pickedLeadFront, pickedLeadBack, pickedLeadSpeed);
                 var allSoloSlots = pickedSoloAces.concat(pickedSoloFront, pickedSoloBack, pickedSoloSpeed);
 
                 var unifiedAdj = assignUnifiedHokubatsuAdjutants(allLeadSlots, allSoloSlots, allMirrorPool, allGeneralPool, preTeisenMap, isReassign, primaryTroop, currentWeather);
 
                 var leadFrontTroopBuffAxe = 0, leadFrontTroopBuffHam = 0;
                 pickedLeadFront.forEach(function(it) {
-                    var addT = (unifiedAdj.leadAddedStatsMap[it.card.uniqueId] && unifiedAdj.leadAddedStatsMap[it.card.uniqueId].tBuff) || 0;
-                    leadFrontTroopBuffAxe += it.evAxe.tMult + addT;
-                    leadFrontTroopBuffHam += it.evHam.tMult + addT;
+                    var adj = unifiedAdj.leadAddedStatsMap[it.card.uniqueId] || {};
+                    leadFrontTroopBuffAxe += it.evAxe.supportTMult + SharedDB.safeNum(adj.axeTBuff, SharedDB.safeNum(adj.tBuff, 0));
+                    leadFrontTroopBuffHam += it.evHam.supportTMult + SharedDB.safeNum(adj.hamTBuff, SharedDB.safeNum(adj.tBuff, 0));
                 });
 
                 var leadBackTroopBuffAxe = 0, leadBackTroopBuffHam = 0;
                 pickedLeadBack.forEach(function(it) {
-                    var addT = (unifiedAdj.leadAddedStatsMap[it.card.uniqueId] && unifiedAdj.leadAddedStatsMap[it.card.uniqueId].tBuff) || 0;
-                    leadBackTroopBuffAxe += it.evAxe.tMult + addT;
-                    leadBackTroopBuffHam += it.evHam.tMult + addT;
+                    var adj = unifiedAdj.leadAddedStatsMap[it.card.uniqueId] || {};
+                    leadBackTroopBuffAxe += it.evAxe.supportTMult + SharedDB.safeNum(adj.axeTBuff, SharedDB.safeNum(adj.tBuff, 0));
+                    leadBackTroopBuffHam += it.evHam.supportTMult + SharedDB.safeNum(adj.hamTBuff, SharedDB.safeNum(adj.tBuff, 0));
                 });
 
                 var soloFrontGenBuff = 0, soloFrontGekirei = 0;
                 pickedSoloFront.forEach(function(it) {
                     var adj = unifiedAdj.soloAddedStatsMap[it.card.uniqueId] || { gBuff: 0, gkAdd: 0 };
-                    soloFrontGenBuff += it.evSolo.gMult + adj.gBuff;
+                    soloFrontGenBuff += it.evSolo.supportGMult + adj.gBuff;
                     soloFrontGekirei += it.evSolo.rawGekirei + adj.gkAdd;
                 });
 
                 var soloBackGenBuff = 0, soloBackGekirei = 0;
                 pickedSoloBack.forEach(function(it) {
                     var adj = unifiedAdj.soloAddedStatsMap[it.card.uniqueId] || { gBuff: 0, gkAdd: 0 };
-                    soloBackGenBuff += it.evSolo.gMult + adj.gBuff;
+                    soloBackGenBuff += it.evSolo.supportGMult + adj.gBuff;
                     soloBackGekirei += it.evSolo.rawGekirei + adj.gkAdd;
                 });
 
@@ -1649,7 +1869,8 @@ window.HokubatsuEngine = (function() {
                     (soloFrontGenBuff + soloBackGenBuff) + ((soloFrontGekirei + soloBackGekirei) * 0.02);
 
                 return {
-                    pickedLeadAces: pickedLeadAces,
+                    pickedLeadAxeAces: pickedLeadAxeAces,
+                    pickedLeadHammerAces: pickedLeadHammerAces,
                     pickedLeadFront: pickedLeadFront,
                     pickedLeadBack: pickedLeadBack,
                     pickedLeadSpeed: pickedLeadSpeed,
@@ -1673,7 +1894,7 @@ window.HokubatsuEngine = (function() {
             // Pass 1 実行
             var bestPlan = buildHokubatsuPlan(null, null);
 
-            // Pass 2 実行（Pass 1 で実際に付与された副将加算バフ実績を反映して2D-DPを再実行）
+            // Pass 2 実行
             if (isReassign && bestPlan && bestPlan.unifiedAdj) {
                 var plan2 = buildHokubatsuPlan(bestPlan.unifiedAdj.leadAddedStatsMap, bestPlan.unifiedAdj.soloAddedStatsMap);
                 if (plan2 && plan2.totalCombinedScore > bestPlan.totalCombinedScore) {
@@ -1681,7 +1902,8 @@ window.HokubatsuEngine = (function() {
                 }
             }
 
-            var pickedLeadAces = bestPlan.pickedLeadAces;
+            var pickedLeadAxeAces = bestPlan.pickedLeadAxeAces;
+            var pickedLeadHammerAces = bestPlan.pickedLeadHammerAces;
             var pickedLeadFront = bestPlan.pickedLeadFront;
             var pickedLeadBack = bestPlan.pickedLeadBack;
             var pickedLeadSpeed = bestPlan.pickedLeadSpeed;
@@ -1715,38 +1937,48 @@ window.HokubatsuEngine = (function() {
             var leadSpeedTotalPct = 0;
             pickedLeadSpeed.forEach(function(it) {
                 var addSpd = (unifiedAdj.leadAddedStatsMap[it.card.uniqueId] && unifiedAdj.leadAddedStatsMap[it.card.uniqueId].spdPct) || 0;
-                leadSpeedTotalPct += it.evSel.troopSpeedPct + addSpd;
+                leadSpeedTotalPct += it.evSel.supportTroopSpeedPct + addSpd;
             });
 
-            var leadAceSummaries = pickedLeadAces.map(function(ace) {
-                var adj = unifiedAdj.leadAddedStatsMap[ace.card.uniqueId] || { tBuff: 0, gBuff: 0, spdPct: 0, atkBonus: 0 };
+            var leadAxeAceSummaries = pickedLeadAxeAces.map(function(ace) {
+                var adj = unifiedAdj.leadAddedStatsMap[ace.card.uniqueId] || { axeTBuff: 0, gBuff: 0, spdPct: 0, atkBonus: 0 };
                 var effGenAtk = SharedDB.safeNum(ace.card.baseAttack, 1000) + adj.atkBonus;
-
-                var totAxeMult = ace.evAxe.tMult + adj.tBuff + leadSupportTroopBuffAxe + leadGoTotal;
-                var totHamMult = ace.evHam.tMult + adj.tBuff + leadSupportTroopBuffHam + leadGoTotal;
-                var genMult = ace.evSel.gMult + adj.gBuff + leadGoTotal;
-
+                var totAxeMult = ace.evAxe.tMult + SharedDB.safeNum(adj.axeTBuff, 0) + leadSupportTroopBuffAxe + leadGoTotal;
+                var genMult = ace.evAxe.gMult + adj.gBuff + leadGoTotal;
                 var dmgAxe = Math.floor((axeTroop.attack * troopCount * (1 + totAxeMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
-                var dmgHam = Math.floor((hammerTroop.attack * troopCount * (1 + totHamMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
-
-                var totalSpdPct = ace.evSel.speedPct + adj.spdPct + leadSpeedTotalPct;
-                var finalTroopSpeed = Math.round(primaryTroop.speed * (1 + totalSpdPct / 100) * 10) / 10;
-
+                var totalSpdPct = ace.evAxe.speedPct + adj.spdPct + leadSpeedTotalPct;
+                var finalTroopSpeed = Math.round(axeTroop.speed * (1 + totalSpdPct / 100) * 10) / 10;
                 return {
                     item: ace,
-                    dmgAxe: dmgAxe,
-                    dmgHam: dmgHam,
-                    totAxeMult: totAxeMult,
-                    totHamMult: totHamMult,
+                    dmg: dmgAxe,
+                    totMult: totAxeMult,
                     finalTroopSpeed: finalTroopSpeed
                 };
             });
+            leadAxeAceSummaries.sort(function(a, b) { return b.dmg - a.dmg; });
+
+            var leadHammerAceSummaries = pickedLeadHammerAces.map(function(ace) {
+                var adj = unifiedAdj.leadAddedStatsMap[ace.card.uniqueId] || { hamTBuff: 0, gBuff: 0, spdPct: 0, atkBonus: 0 };
+                var effGenAtk = SharedDB.safeNum(ace.card.baseAttack, 1000) + adj.atkBonus;
+                var totHamMult = ace.evHam.tMult + SharedDB.safeNum(adj.hamTBuff, 0) + leadSupportTroopBuffHam + leadGoTotal;
+                var genMult = ace.evHam.gMult + adj.gBuff + leadGoTotal;
+                var dmgHam = Math.floor((hammerTroop.attack * troopCount * (1 + totHamMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
+                var totalSpdPct = ace.evHam.speedPct + adj.spdPct + leadSpeedTotalPct;
+                var finalTroopSpeed = Math.round(hammerTroop.speed * (1 + totalSpdPct / 100) * 10) / 10;
+                return {
+                    item: ace,
+                    dmg: dmgHam,
+                    totMult: totHamMult,
+                    finalTroopSpeed: finalTroopSpeed
+                };
+            });
+            leadHammerAceSummaries.sort(function(a, b) { return b.dmg - a.dmg; });
 
             var soloSpeedSupportPct = 0;
             var soloSpeedAdjEiBonus = 0;
             pickedSoloSpeed.forEach(function(it) {
                 var adj = unifiedAdj.soloAddedStatsMap[it.card.uniqueId] || { spdPct: 0, spdBonus: 0 };
-                soloSpeedSupportPct += it.evSolo.speedPct + adj.spdPct;
+                soloSpeedSupportPct += it.evSolo.supportSpeedPct + adj.spdPct;
                 soloSpeedAdjEiBonus += SharedDB.safeNum(adj.spdBonus, 0);
             });
 
@@ -1798,7 +2030,6 @@ window.HokubatsuEngine = (function() {
                 return Math.round(sumRr * 100) / 100;
             };
 
-            // 受け手エースごとのレアリティ・元コストに応じた正確な檄令合計（超覇倍率込み）を算出
             var calcGekireiForAce = function(aceRarity, aceOrigCost) {
                 var sumGk = 0;
                 pickedSoloFront.concat(pickedSoloBack).forEach(function(it) {
@@ -1882,6 +2113,7 @@ window.HokubatsuEngine = (function() {
 
             var setup = {
                 weather: currentWeather,
+                selectedTroopKey: selectedTroopKey,
                 primaryTroop: primaryTroop,
                 troopCount: troopCount,
                 buff10Mult: buff10Mult,
@@ -1890,7 +2122,8 @@ window.HokubatsuEngine = (function() {
                 leadGo2Buff: leadGo2,
                 leadGoTotalBuff: leadGoTotal,
                 unifiedAdj: unifiedAdj,
-                leadAceSummaries: leadAceSummaries,
+                leadAxeAceSummaries: leadAxeAceSummaries,
+                leadHammerAceSummaries: leadHammerAceSummaries,
                 pickedLeadFront: pickedLeadFront,
                 pickedLeadBack: pickedLeadBack,
                 pickedLeadSpeed: pickedLeadSpeed,
@@ -1917,7 +2150,7 @@ window.HokubatsuEngine = (function() {
 
             currentHokuSetup = setup;
             render(setup);
-            AppCards.setStatusLog("北伐統合最適化完了（Ver. 2.08a ／ 天候[" + wMeta.label + "]・副将分離評価済）");
+            AppCards.setStatusLog("北伐統合最適化完了（Ver. 2.13h ／ 天候[" + wMeta.label + "]）");
         } catch (err) {
             console.error("HokubatsuEngine.run Error:", err);
             AppCards.setStatusLog("北伐計算エラー: " + err.message, true);
@@ -2033,30 +2266,62 @@ window.HokubatsuEngine = (function() {
             </div>
         `;
 
-        var leadAcesHTML = setup.leadAceSummaries.map(function(s, idx) {
-            var adjList = setup.unifiedAdj.assignedMap[s.item.card.uniqueId] || [];
-            return `
-                <div class="bg-black/60 border-2 border-amber-500/70 rounded-xl p-2.5 flex flex-col justify-between shadow-lg">
-                    <div class="flex items-center justify-between text-[11px] font-bold text-amber-300 pb-1.5 mb-1.5 border-b border-amber-500/30">
-                        <span>引率エース ${idx + 1}</span>
-                        <span class="text-[10px] text-cyan-300 font-mono">速 ${s.finalTroopSpeed}</span>
-                    </div>
-                    <div class="hover:z-40 relative">
-                        ${SharedUI.getCardVisualHTML(getDisplayCardHoku(s.item), adjList)}
-                    </div>
-                    <div class="mt-2 pt-1.5 border-t border-gray-800 font-mono text-[10px] space-y-1">
-                        <div class="flex justify-between items-center bg-orange-950/50 px-1.5 py-0.5 rounded border border-orange-500/30">
-                            <span class="text-orange-300 font-bold">斧兵(10万):</span>
-                            <span class="text-white font-bold">${s.dmgAxe.toLocaleString()}</span>
+        var renderTroopAceCards = function(summaries, labelPrefix, troopLabel, borderCls, headerTextCls, boxBgCls, boxBorderCls, boxLabelCls) {
+            if (!summaries || summaries.length === 0) {
+                return '<div class="text-xs text-gray-500 p-4 border border-dashed border-gray-800 rounded-lg text-center col-span-full">該当する' + troopLabel + '引率エースがありません</div>';
+            }
+            return summaries.map(function(s, idx) {
+                var adjList = setup.unifiedAdj.assignedMap[s.item.card.uniqueId] || [];
+                return `
+                    <div class="bg-black/60 border-2 ${borderCls} rounded-xl p-2.5 flex flex-col justify-between shadow-lg">
+                        <div class="flex items-center justify-between text-[11px] font-bold ${headerTextCls} pb-1.5 mb-1.5 border-b border-gray-800">
+                            <span>${labelPrefix} ${idx + 1}</span>
+                            <span class="text-[10px] text-cyan-300 font-mono">速 ${s.finalTroopSpeed}</span>
                         </div>
-                        <div class="flex justify-between items-center bg-sky-950/50 px-1.5 py-0.5 rounded border border-sky-500/30">
-                            <span class="text-sky-300 font-bold">大錘(10万):</span>
-                            <span class="text-white font-bold">${s.dmgHam.toLocaleString()}</span>
+                        <div class="hover:z-40 relative">
+                            ${SharedUI.getCardVisualHTML(getDisplayCardHoku(s.item), adjList)}
+                        </div>
+                        <div class="mt-2 pt-1.5 border-t border-gray-800 font-mono text-[10px] space-y-1">
+                            <div class="flex justify-between items-center ${boxBgCls} px-1.5 py-0.5 rounded border ${boxBorderCls}">
+                                <span class="${boxLabelCls} font-bold">${troopLabel}(10万):</span>
+                                <span class="text-white font-bold">${s.dmg.toLocaleString()}</span>
+                            </div>
+                            <div class="text-right text-[9px] text-gray-400">
+                                総兵バフ: +${SharedDB.formatBuffNum(s.totMult)}%
+                            </div>
                         </div>
                     </div>
+                `;
+            }).join('');
+        };
+
+        var axeAceBlockHTML = `
+            <div>
+                <div class="text-sm font-bold text-orange-300 mb-2.5 border-l-4 border-orange-500 pl-2 flex flex-wrap items-center justify-between gap-2">
+                    <span>戦斧兵（斧兵）専用 引率エース 5人（10万引率・号令+${setup.leadGoTotalBuff.toLocaleString()}%反映）</span>
+                    <span class="text-[11px] font-mono text-gray-400">※斧兵/鋭兵/全兵スキル持ちから専用選出</span>
                 </div>
-            `;
-        }).join('');
+                <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+                    ${renderTroopAceCards(setup.leadAxeAceSummaries, '斧エース', '戦斧兵', 'border-orange-500/70', 'text-orange-300', 'bg-orange-950/50', 'border-orange-500/30', 'text-orange-300')}
+                </div>
+            </div>
+        `;
+
+        var hammerAceBlockHTML = `
+            <div>
+                <div class="text-sm font-bold text-sky-300 mb-2.5 border-l-4 border-sky-500 pl-2 flex flex-wrap items-center justify-between gap-2">
+                    <span>大錘兵（錘兵）専用 引率エース 5人（10万引率・号令+${setup.leadGoTotalBuff.toLocaleString()}%反映）</span>
+                    <span class="text-[11px] font-mono text-gray-400">※錘兵/鋭兵/全兵スキル持ちから専用選出</span>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+                    ${renderTroopAceCards(setup.leadHammerAceSummaries, '錘エース', '大錘兵', 'border-sky-500/70', 'text-sky-300', 'bg-sky-950/50', 'border-sky-500/30', 'text-sky-300')}
+                </div>
+            </div>
+        `;
+
+        var orderedLeadAceBlocksHTML = (setup.selectedTroopKey === 'HAMMER')
+            ? (hammerAceBlockHTML + axeAceBlockHTML)
+            : (axeAceBlockHTML + hammerAceBlockHTML);
 
         var soloAcesHTML = setup.soloAceSummaries.map(function(s, idx) {
             var adjList = setup.unifiedAdj.assignedMap[s.item.card.uniqueId] || [];
@@ -2101,7 +2366,7 @@ window.HokubatsuEngine = (function() {
             <div class="bg-sangoku-dark border border-gray-800 p-2 rounded-2xl shadow-md flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <button type="button" onclick="HokubatsuEngine.setSubView('LEAD')" class="${btnLeadCls}">
                     <i class="fa-solid fa-users-rays"></i>
-                    <span>引率セット表示（エース5人 ＋ 前衛・後衛・速度 3デッキ）</span>
+                    <span>引率セット表示（斧5人・錘5人 ＋ 前衛・後衛・速度 3デッキ）</span>
                 </button>
                 <button type="button" onclick="HokubatsuEngine.setSubView('SOLO')" class="${btnSoloCls}">
                     <i class="fa-solid fa-person-running"></i>
@@ -2121,7 +2386,7 @@ window.HokubatsuEngine = (function() {
                         <div class="flex flex-wrap items-center gap-2 mb-2">
                             <span class="bg-amber-500 text-black text-xs font-extrabold px-2.5 py-0.5 rounded">北伐・引率デッキ</span>
                             <span class="bg-gray-800 border border-gray-600 text-amber-300 text-xs font-mono font-bold px-2 py-0.5 rounded">天候: ${WEATHER_META[setup.weather].label} / 号令合計: +${setup.leadGoTotalBuff.toLocaleString()}%</span>
-                            <h3 class="text-lg font-bold text-white">引率エース 5人 ＆ 掩護陣 3デッキ（30枠）</h3>
+                            <h3 class="text-lg font-bold text-white">兵科別 引率エース（斧5人・錘5人）＆ 掩護陣 3デッキ（30枠）</h3>
                         </div>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-black/50 p-3 rounded-xl border border-gray-800 font-mono text-xs mt-2">
                             <div class="bg-amber-950/30 border border-amber-500/40 rounded-lg p-2">
@@ -2140,12 +2405,7 @@ window.HokubatsuEngine = (function() {
                     </div>
                 </div>
 
-                <div>
-                    <div class="text-sm font-bold text-amber-300 mb-2.5 border-l-4 border-amber-500 pl-2">引率エース 5人（斧兵・錘兵の2兵種のみ自動算出・号令+${setup.leadGoTotalBuff.toLocaleString()}%反映）</div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-                        ${leadAcesHTML}
-                    </div>
-                </div>
+                ${orderedLeadAceBlocksHTML}
 
                 <div class="border border-gray-800 rounded-xl p-4 bg-gray-900/50">
                     <div class="flex flex-wrap justify-between items-center gap-2 text-sm font-bold text-white mb-2 pb-1.5 border-b border-gray-800">
@@ -2157,7 +2417,7 @@ window.HokubatsuEngine = (function() {
                     </div>
                     <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
                         ${renderGridCards(setup.pickedLeadFront, setup.unifiedAdj.leadAddedStatsMap, function(it, adj) {
-                            return '斧+' + SharedDB.formatBuffNum(it.evAxe.tMult + (adj.tBuff || 0)) + '%';
+                            return '斧+' + SharedDB.formatBuffNum(it.evAxe.supportTMult + SharedDB.safeNum(adj.axeTBuff, SharedDB.safeNum(adj.tBuff, 0))) + '%';
                         }, 'border-amber-400', true)}
                     </div>
                 </div>
@@ -2172,7 +2432,7 @@ window.HokubatsuEngine = (function() {
                     </div>
                     <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
                         ${renderGridCards(setup.pickedLeadBack, setup.unifiedAdj.leadAddedStatsMap, function(it, adj) {
-                            return '斧+' + SharedDB.formatBuffNum(it.evAxe.tMult + (adj.tBuff || 0)) + '%';
+                            return '斧+' + SharedDB.formatBuffNum(it.evAxe.supportTMult + SharedDB.safeNum(adj.axeTBuff, SharedDB.safeNum(adj.tBuff, 0))) + '%';
                         }, 'border-emerald-500', true)}
                     </div>
                 </div>
@@ -2187,7 +2447,7 @@ window.HokubatsuEngine = (function() {
                     </div>
                     <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
                         ${renderGridCards(setup.pickedLeadSpeed, setup.unifiedAdj.leadAddedStatsMap, function(it, adj) {
-                            return '速+' + SharedDB.formatBuffNum(it.evSel.troopSpeedPct + (adj.spdPct || 0)) + '%';
+                            return '速+' + SharedDB.formatBuffNum(it.evSel.supportTroopSpeedPct + (adj.spdPct || 0)) + '%';
                         }, 'border-cyan-500', false)}
                     </div>
                 </div>
@@ -2242,7 +2502,7 @@ window.HokubatsuEngine = (function() {
                         ${renderGridCards(setup.pickedSoloFront, setup.unifiedAdj.soloAddedStatsMap, function(it, adj) {
                             var totGk = it.evSolo.rawGekirei + (adj.gkAdd || 0);
                             if (totGk > 0) return '檄+' + totGk.toLocaleString();
-                            return '将+' + SharedDB.formatBuffNum(it.evSolo.gMult + (adj.gBuff || 0)) + '%';
+                            return '将+' + SharedDB.formatBuffNum(it.evSolo.supportGMult + (adj.gBuff || 0)) + '%';
                         }, 'border-red-400', true)}
                     </div>
                 </div>
@@ -2259,7 +2519,7 @@ window.HokubatsuEngine = (function() {
                         ${renderGridCards(setup.pickedSoloBack, setup.unifiedAdj.soloAddedStatsMap, function(it, adj) {
                             var totGk = it.evSolo.rawGekirei + (adj.gkAdd || 0);
                             if (totGk > 0) return '檄+' + totGk.toLocaleString();
-                            return '将+' + SharedDB.formatBuffNum(it.evSolo.gMult + (adj.gBuff || 0)) + '%';
+                            return '将+' + SharedDB.formatBuffNum(it.evSolo.supportGMult + (adj.gBuff || 0)) + '%';
                         }, 'border-emerald-500', true)}
                     </div>
                 </div>
@@ -2275,7 +2535,7 @@ window.HokubatsuEngine = (function() {
                     <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
                         ${renderGridCards(setup.pickedSoloSpeed, setup.unifiedAdj.soloAddedStatsMap, function(it, adj) {
                             var totRr = Math.round((it.evSolo.rawRairei + (adj.rrAdd || 0)) * 100) / 100;
-                            var totSpd = it.evSolo.speedPct + (adj.spdPct || 0);
+                            var totSpd = it.evSolo.supportSpeedPct + (adj.spdPct || 0);
                             if (totRr > 0 && totSpd > 0) return '雷(SL)+' + totRr + ' / 速+' + SharedDB.formatBuffNum(totSpd) + '%';
                             if (totRr > 0) return '雷令(SL) 素速+' + totRr;
                             return '速+' + SharedDB.formatBuffNum(totSpd) + '%';
@@ -2292,10 +2552,6 @@ window.HokubatsuEngine = (function() {
 
         area.className = "space-y-6 animate-flash";
         area.innerHTML = `
-            <div class="bg-purple-950/30 border border-purple-500/40 rounded-xl px-4 py-3 text-xs text-purple-200 flex flex-wrap items-center justify-between gap-2">
-                <span><i class="fa-solid fa-link text-purple-400 mr-1.5"></i><b>北伐統合エンジン (Ver. 2.08a)：</b>兵科限定バフ判定・副将覚醒無効化＆コスト変動・主将コピースキル・龍神/亀神/獣神/鬼神/天帝檄令＆覇超覇(supremacyLevel)補正・既存副将DP事前反映・速度陣副将速度限定・一般副将レアリティ倍率・天候判定完全対応を適用しています。</span>
-                <span class="font-mono text-amber-300 font-bold">エース・前衛・後衛使用: ${setup.unifiedAdj.frontBackUsedCount}枚 ／ 速度陣への余り配置: ${setup.unifiedAdj.speedLeftoverUsedCount}枚</span>
-            </div>
             ${envControlBarHTML}
             ${subViewBarHTML}
             ${visibleBodyHTML}

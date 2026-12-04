@@ -1,6 +1,6 @@
 // ========================================================
-// 【引率火力計算エンジン】js/engine-lead.js (Ver. 2.09)
-// 役割：引率攻撃・破壊10枠最適化、武将兵科限定バフ判定(騎兵科/双兵科等)対応、副将覚醒無効化(覚:スキル割戻し)＆コスト変動対応、主将コピースキル(skills[0]基準・SharedDB.getMasterMirrorCopyRate統一)、覇超覇(supremacyLevel)対応済みスキル評価、「現在の副将のまま計算」事前反映、2パス反復2次元ナップサックDP、一般副将レアリティ倍率（SL80%/L70%/UR60%/SR50%/R40%）＆警護「警悟」限定・天候判定完全対応
+// 【引率火力計算エンジン】js/engine-lead.js (Ver. 2.14)
+// 役割：引率攻撃・破壊10枠最適化、内政官枠主将への一般副将「手動内政スキル（剴切の天襲令・勅令等）」アサイン対応（副将専用鏡が不足時にレアリティ倍率SL80%/L70%/UR60%/SR50%/R40%で自動補完）、一般副将のコスト変動誤補正修正、出撃元スロット厳密判定(originSlotId)、武将兵科限定バフ判定(騎兵科/双兵科等)対応、副将覚醒無効化(覚:スキル割戻し)対応、主将コピースキル(skills[0]基準・SharedDB.getMasterMirrorCopyRate統一)、覇超覇(supremacyLevel)対応済みスキル評価、「現在の副将のまま計算」事前反映、2パス反復2次元ナップサックDP、警護「警悟」限定・天候判定完全対応
 // ========================================================
 window.LeadEngine = (function() {
     var isLeadHighland = false;
@@ -242,13 +242,13 @@ window.LeadEngine = (function() {
             result.mustBeSameBase = true;
         }
 
-        var isDefPrefix = (name.indexOf("防:") === 0);
+        var isDefPrefix = (name.indexOf("防:") === 0 || name.indexOf("副防:") === 0);
         var isVarPrefix = (name.indexOf("変:") === 0 || name.indexOf("副変:") === 0);
         var isVarOrAwake = (isVarPrefix || name.indexOf("覚:") === 0 || name.indexOf("副覚:") === 0);
         if (name.indexOf("攻:") === 0 || name.indexOf("副攻:") === 0 || name.indexOf("攻防:") === 0) {
             result.isLead = true;
         }
-        if (name.indexOf("防:") === 0 || name.indexOf("副防:") === 0 || isVarPrefix) {
+        if (isDefPrefix || isVarPrefix) {
             result.isSupport = true;
         }
         if (result.isPassive && !result.isLead && !isVarOrAwake) {
@@ -368,10 +368,11 @@ window.LeadEngine = (function() {
 
     // =========================================================================
     // 一般武将を副将にセットした時の第1スキル評価
-    // 1. 副将時は覚醒無効（覚:）のため、覚醒対象スキルなら覚醒倍率（3〜4倍）で割り戻す
-    // 2. レアリティ別発動倍率（SL:80% / L:70% / UR:60% / SR:50% / R:40%）＋コスト変動比を適用
+    // 1. 内政官枠主将(masterRole === 'active')には、パッシブだけでなく手動内政スキル（剴切の天襲令・勅令等）も同時発動可能として採用
+    // 2. 副将時は覚醒無効（覚:）のため、覚醒対象スキルなら覚醒倍率（3〜4倍）で割り戻す
+    // 3. 一般副将自身のスキル効果（自身のコスト基準値）にレアリティ別発動倍率（SL80%/L70%/UR60%/SR50%/R40%）を適用
     // =========================================================================
-    function buildLeadGeneralAdjutantCand(gCard, masterRole, targetTroopData, weatherObj, leadCard, isSameBaseAsAce, targetMasterCost) {
+    function buildLeadGeneralAdjutantCand(gCard, masterRole, targetTroopData, weatherObj, leadCard, isExactOriginSlot) {
         if (!gCard || SharedDB.isHaBusho(gCard) || SharedDB.isMirrorCard(gCard.name)) return null;
         var skills = gCard.skills || [];
         if (skills.length === 0 || !skills[0]) return null;
@@ -385,9 +386,17 @@ window.LeadEngine = (function() {
         var adjRatio = getGeneralAdjutantRarityRatio(gCard.rarity);
         var evalMode = (masterRole === 'lead') ? 'lead' : 'support';
         var p0 = parseLeadSkill(s0, targetTroopData, weatherObj, evalMode, leadCard);
-        if (masterRole !== 'lead' && !p0.isPassive) return null;
-        if (masterRole === 'guard' && !p0.isGuardDeck) return null;
-        if (!isSameBaseAsAce && p0.mustBeSameBase) return null;
+
+        if (masterRole === 'active') {
+            // 内政官枠の主将には、パッシブスキルまたは手動内政スキル（襲令・勅令など）が有効
+            if (!p0.isPassive && !p0.isNaiseiActive) return null;
+        } else if (masterRole === 'passive') {
+            if (!p0.isPassive) return null;
+        } else if (masterRole === 'guard') {
+            if (!p0.isPassive || !p0.isGuardDeck) return null;
+        }
+
+        if (!isExactOriginSlot && p0.mustBeSameBase) return null;
 
         var rawTVal = SharedDB.safeNum(p0.tMult, 0);
         var rawGVal = (masterRole === 'lead') ? SharedDB.safeNum(p0.gMult, 0) : 0;
@@ -399,9 +408,9 @@ window.LeadEngine = (function() {
             rawGVal = rawGVal / awakeInfo.multiplier;
         }
 
-        var costRatio = SharedDB.calcCostAdjustedRatio(s0, SharedDB.safeNum(gCard.cost, 4.5), SharedDB.safeNum(targetMasterCost, 4.5));
-        var tVal = rawTVal * adjRatio * costRatio;
-        var gVal = rawGVal * adjRatio * costRatio;
+        // 一般副将自身のスキルは副将自身のコスト値（説明文記載値）× レアリティ発動倍率
+        var tVal = rawTVal * adjRatio;
+        var gVal = rawGVal * adjRatio;
 
         if (masterRole !== 'lead' && tVal <= 0) return null;
         if (tVal <= 0 && gVal <= 0) return null;
@@ -794,7 +803,6 @@ window.LeadEngine = (function() {
             } else {
                 var allTeisenMirrors = allMirrorPool.filter(isTeisenMirrorItem);
 
-                // FILL_EMPTY モードでは既に帝仙鏡が付いているカードを優先維持
                 if (leadAdjutantMode === 'FILL_EMPTY') {
                     validCards.forEach(function(c) {
                         if (cardHasEquippedTeisen(c)) {
@@ -820,7 +828,6 @@ window.LeadEngine = (function() {
                         return Math.min(mn, tc);
                     }, 4.0);
 
-                    // 襲令専用カードはデッキ全体で最大1枚しか使われないため、2番手以降の襲令ベンチカードに帝仙鏡を奪われないよう制限
                     var shureiOnlyIds = new Set();
                     var bestShureiId = null;
                     var bestShureiVal = -1;
@@ -858,17 +865,14 @@ window.LeadEngine = (function() {
                     });
 
                     teisenCandidateList.sort(function(a, b) {
-                        // 1. 元々帝仙鏡を装備していたカードを最優先
                         var eqA = cardHasEquippedTeisen(a) ? 1 : 0;
                         var eqB = cardHasEquippedTeisen(b) ? 1 : 0;
                         if (eqB !== eqA) return eqB - eqA;
 
-                        // 2. 元コストが高い順（4.5コスト削減効果最大）
                         var origA = SharedDB.safeNum(a.originalCost !== undefined ? a.originalCost : a.cost, 4.5);
                         var origB = SharedDB.safeNum(b.originalCost !== undefined ? b.originalCost : b.cost, 4.5);
                         if (Math.abs(origB - origA) > 1e-6) return origB - origA;
 
-                        // 3. サポート兵士攻撃バフ威力順
                         var spA = supportProbeCache[a.uniqueId];
                         var spB = supportProbeCache[b.uniqueId];
                         var vA = Math.max(SharedDB.safeNum(spA && spA.eval && spA.eval.tMult, 0), SharedDB.safeNum(spA && spA.naiseiEval && spA.naiseiEval.naiseiTMult, 0));
@@ -917,8 +921,8 @@ window.LeadEngine = (function() {
                     var pEvC = spC && spC.eval;
                     var nEvC = spC && spC.naiseiEval;
                     var isGuardRoleC = Boolean(!isLeadRoleC && pEvC && pEvC.canBeGuardSlot);
-                    var masterRoleC = isLeadRoleC ? 'lead' : (isGuardRoleC ? 'guard' : 'support');
-                    var cOrigCost = SharedDB.safeNum(c.originalCost !== undefined ? c.originalCost : c.cost, 4.5);
+                    var isActiveNaiseiRoleC = Boolean(!isLeadRoleC && nEvC && nEvC.canBeNaiseiSlot);
+                    var masterRoleC = isLeadRoleC ? 'lead' : (isActiveNaiseiRoleC ? 'active' : (isGuardRoleC ? 'guard' : 'passive'));
 
                     var kMultC = SharedDB.getKakuseiMultiplier(c);
                     var firstTValC = 0;
@@ -942,7 +946,7 @@ window.LeadEngine = (function() {
                             preExistingAdjTMap[c.uniqueId] += (firstTValC / kMultC) * (rate / 100);
                             preExistingAdjGMap[c.uniqueId] += (firstGValC / kMultC) * (rate / 100);
                         } else {
-                            var gCand = buildLeadGeneralAdjutantCand(rawFk, masterRoleC, targetTroopData, curRefW, isLeadRoleC ? c : null, true, cOrigCost);
+                            var gCand = buildLeadGeneralAdjutantCand(rawFk, masterRoleC, targetTroopData, curRefW, isLeadRoleC ? c : null, true);
                             if (gCand) {
                                 preExistingAdjTMap[c.uniqueId] += SharedDB.safeNum(gCand.genTMult, 0);
                                 preExistingAdjGMap[c.uniqueId] += SharedDB.safeNum(gCand.genGMult, 0);
@@ -1127,7 +1131,6 @@ window.LeadEngine = (function() {
                 var leadNo = leadCard.cardNo || leadCard.uniqueId;
                 var leadTMult = leadItem.tMult;
                 var leadGMult = leadItem.gMult;
-                var masterOrigCost = SharedDB.safeNum(leadCard.originalCost !== undefined ? leadCard.originalCost : leadCard.cost, 4.5);
 
                 var pools = getSupportPoolsForLead(leadCard);
                 var shureiPool = pools.shureiPool.filter(function(x) { return x.card.uniqueId !== leadCard.uniqueId && (x.card.cardNo || x.card.uniqueId) !== leadNo && x.tMult > 0; });
@@ -1375,13 +1378,14 @@ window.LeadEngine = (function() {
 
                     var usedMirrorIds = new Set();
                     var usedMirrorNos = new Set();
+                    var leadBestW = leadItem.bestWeather || 'SUN';
 
                     var masterList = [];
                     if (!SharedDB.isHaBusho(leadCard) && SharedDB.safeNum(leadCard.maxFukushoCost, 0) > 0) {
                         var kMult = SharedDB.getKakuseiMultiplier(leadCard);
                         masterList.push({
-                            role: 'lead', card: leadCard, isSameBaseAsAce: true,
-                            targetMasterCost: masterOrigCost,
+                            role: 'lead', card: leadCard, isExactOriginSlot: true,
+                            slotWeather: leadBestW,
                             maxCost: SharedDB.safeNum(leadCard.maxFukushoCost, 4.5),
                             baseCopyVal: leadItem.firstTMult / kMult,
                             baseCopyGenVal: leadItem.firstGMult / kMult,
@@ -1390,79 +1394,74 @@ window.LeadEngine = (function() {
                     }
                     Object.keys(bestLocalSetup.activeSlots).forEach(function(sId) {
                         var it = bestLocalSetup.activeSlots[sId];
-                        if (it.card && !SharedDB.isHaBusho(it.card) && SharedDB.safeNum(it.card.maxFukushoCost, 0) > 0 && (it.firstTMult > 0 || preTeisenAssignedMap[it.card.uniqueId] || cardHasEquippedTeisen(it.card))) {
+                        if (it.card && !SharedDB.isHaBusho(it.card) && SharedDB.safeNum(it.card.maxFukushoCost, 0) > 0) {
                             var kMult2 = SharedDB.getKakuseiMultiplier(it.card);
-                            var isSameBaseSlot = isHonkyoAttack ? (sId.indexOf('h') === 0) : (sId.indexOf('k') === 0);
-                            var itOrigC = SharedDB.safeNum(it.card.originalCost !== undefined ? it.card.originalCost : it.card.cost, 4.5);
+                            var isExactOrigin = (sId === originSlotId);
+                            var slotW = shouldAutoWeather ? (it.weather || leadBestW) : (AppCards.slotWeathers[sId] || it.weather || leadBestW);
                             masterList.push({
-                                role: 'active', card: it.card, isSameBaseAsAce: isSameBaseSlot,
-                                targetMasterCost: itOrigC,
+                                role: 'active', card: it.card, isExactOriginSlot: isExactOrigin,
+                                slotWeather: slotW,
                                 maxCost: SharedDB.safeNum(it.card.maxFukushoCost, 4.5),
                                 baseCopyVal: SharedDB.safeNum(it.firstTMult, 0) / kMult2,
                                 baseCopyGenVal: 0,
-                                priority: 5000000 + SharedDB.safeNum(it.firstTMult, 0)
+                                priority: 5000000 + (isExactOrigin ? 500000 : 0) + SharedDB.safeNum(it.firstTMult, 0) + SharedDB.safeNum(it.tMult, 0)
                             });
                         }
                     });
                     bestLocalSetup.basePassives.forEach(function(p) {
-                        if (p.card && !SharedDB.isHaBusho(p.card) && SharedDB.safeNum(p.card.maxFukushoCost, 0) > 0 && (p.firstTMult > 0 || preTeisenAssignedMap[p.card.uniqueId] || cardHasEquippedTeisen(p.card))) {
+                        if (p.card && !SharedDB.isHaBusho(p.card) && SharedDB.safeNum(p.card.maxFukushoCost, 0) > 0) {
                             var kMult3 = SharedDB.getKakuseiMultiplier(p.card);
-                            var pOrigC = SharedDB.safeNum(p.card.originalCost !== undefined ? p.card.originalCost : p.card.cost, 4.5);
                             masterList.push({
-                                role: 'passive', card: p.card, isSameBaseAsAce: isHonkyoAttack,
-                                targetMasterCost: pOrigC,
+                                role: 'passive', card: p.card, isExactOriginSlot: isHonkyoAttack,
+                                slotWeather: leadBestW,
                                 maxCost: SharedDB.safeNum(p.card.maxFukushoCost, 4.5),
                                 baseCopyVal: SharedDB.safeNum(p.firstTMult, 0) / kMult3,
                                 baseCopyGenVal: 0,
-                                priority: 1000000 + SharedDB.safeNum(p.firstTMult, 0)
+                                priority: 1000000 + SharedDB.safeNum(p.firstTMult, 0) + SharedDB.safeNum(p.tMult, 0)
                             });
                         }
                     });
                     bestLocalSetup.subPassives.forEach(function(p) {
-                        if (p.card && !SharedDB.isHaBusho(p.card) && SharedDB.safeNum(p.card.maxFukushoCost, 0) > 0 && (p.firstTMult > 0 || preTeisenAssignedMap[p.card.uniqueId] || cardHasEquippedTeisen(p.card))) {
+                        if (p.card && !SharedDB.isHaBusho(p.card) && SharedDB.safeNum(p.card.maxFukushoCost, 0) > 0) {
                             var kMult3 = SharedDB.getKakuseiMultiplier(p.card);
-                            var pOrigC2 = SharedDB.safeNum(p.card.originalCost !== undefined ? p.card.originalCost : p.card.cost, 4.5);
                             masterList.push({
-                                role: 'passive', card: p.card, isSameBaseAsAce: !isHonkyoAttack,
-                                targetMasterCost: pOrigC2,
+                                role: 'passive', card: p.card, isExactOriginSlot: !isHonkyoAttack,
+                                slotWeather: leadBestW,
                                 maxCost: SharedDB.safeNum(p.card.maxFukushoCost, 4.5),
                                 baseCopyVal: SharedDB.safeNum(p.firstTMult, 0) / kMult3,
                                 baseCopyGenVal: 0,
-                                priority: 1000000 + SharedDB.safeNum(p.firstTMult, 0)
+                                priority: 1000000 + SharedDB.safeNum(p.firstTMult, 0) + SharedDB.safeNum(p.tMult, 0)
                             });
                         }
                     });
                     hGuardPicked.forEach(function(p) {
-                        if (p.card && !SharedDB.isHaBusho(p.card) && SharedDB.safeNum(p.card.maxFukushoCost, 0) > 0 && (p.firstTMult > 0 || preTeisenAssignedMap[p.card.uniqueId] || cardHasEquippedTeisen(p.card))) {
+                        if (p.card && !SharedDB.isHaBusho(p.card) && SharedDB.safeNum(p.card.maxFukushoCost, 0) > 0) {
                             var kMult3 = SharedDB.getKakuseiMultiplier(p.card);
-                            var gOrigC = SharedDB.safeNum(p.card.originalCost !== undefined ? p.card.originalCost : p.card.cost, 4.5);
                             masterList.push({
-                                role: 'guard', card: p.card, isSameBaseAsAce: isHonkyoAttack,
-                                targetMasterCost: gOrigC,
+                                role: 'guard', card: p.card, isExactOriginSlot: isHonkyoAttack,
+                                slotWeather: leadBestW,
                                 maxCost: SharedDB.safeNum(p.card.maxFukushoCost, 4.5),
                                 baseCopyVal: SharedDB.safeNum(p.firstTMult, 0) / kMult3,
                                 baseCopyGenVal: 0,
-                                priority: 1000000 + SharedDB.safeNum(p.firstTMult, 0)
+                                priority: 1000000 + SharedDB.safeNum(p.firstTMult, 0) + SharedDB.safeNum(p.tMult, 0)
                             });
                         }
                     });
                     kGuardPicked.forEach(function(p) {
-                        if (p.card && !SharedDB.isHaBusho(p.card) && SharedDB.safeNum(p.card.maxFukushoCost, 0) > 0 && (p.firstTMult > 0 || preTeisenAssignedMap[p.card.uniqueId] || cardHasEquippedTeisen(p.card))) {
+                        if (p.card && !SharedDB.isHaBusho(p.card) && SharedDB.safeNum(p.card.maxFukushoCost, 0) > 0) {
                             var kMult3 = SharedDB.getKakuseiMultiplier(p.card);
-                            var gOrigC2 = SharedDB.safeNum(p.card.originalCost !== undefined ? p.card.originalCost : p.card.cost, 4.5);
                             masterList.push({
-                                role: 'guard', card: p.card, isSameBaseAsAce: !isHonkyoAttack,
-                                targetMasterCost: gOrigC2,
+                                role: 'guard', card: p.card, isExactOriginSlot: !isHonkyoAttack,
+                                slotWeather: leadBestW,
                                 maxCost: SharedDB.safeNum(p.card.maxFukushoCost, 4.5),
                                 baseCopyVal: SharedDB.safeNum(p.firstTMult, 0) / kMult3,
                                 baseCopyGenVal: 0,
-                                priority: 1000000 + SharedDB.safeNum(p.firstTMult, 0)
+                                priority: 1000000 + SharedDB.safeNum(p.firstTMult, 0) + SharedDB.safeNum(p.tMult, 0)
                             });
                         }
                     });
 
                     masterList.sort(function(a, b) { return b.priority - a.priority; });
-                    var leadBestW = leadItem.bestWeather || 'SUN';
 
                     masterList.forEach(function(master) {
                         var mCard = master.card;
@@ -1497,7 +1496,7 @@ window.LeadEngine = (function() {
                                     adjutantAddedBuffMap[mCard.uniqueId] += addB;
                                     adjutantAddedGenBuffMap[mCard.uniqueId] += addG;
                                 } else {
-                                    var gCandEx = buildLeadGeneralAdjutantCand(rawFk, master.role, targetTroopData, leadBestW, leadCard, master.isSameBaseAsAce, master.targetMasterCost);
+                                    var gCandEx = buildLeadGeneralAdjutantCand(rawFk, master.role, targetTroopData, master.slotWeather || leadBestW, leadCard, master.isExactOriginSlot);
                                     if (gCandEx) {
                                         var fkId2 = String(rawFk.uniqueId || rawFk.id || rawFk.cardNo || '');
                                         var fkNo2 = String(rawFk.cardNo || fkId2);
@@ -1567,17 +1566,20 @@ window.LeadEngine = (function() {
 
                             if (currentAssigned.length >= maxSlots) return;
 
-                            var unusedForMaster = availableMirrors.filter(function(fk) {
+                            var canCopyFirst = (master.baseCopyVal > 0 || master.baseCopyGenVal > 0);
+                            var unusedForMaster = canCopyFirst ? availableMirrors.filter(function(fk) {
                                 return !usedMirrorIds.has(fk.uniqueId) && !usedMirrorNos.has(fk.cardNo);
-                            });
+                            }) : [];
                             var validGenCands = [];
                             for (var gi = 0; gi < availableGeneralPool.length; gi++) {
                                 var gc = availableGeneralPool[gi];
                                 var gcNo = gc.cardNo || gc.uniqueId;
                                 if (usedMirrorIds.has(gc.uniqueId) || usedMirrorNos.has(gcNo)) continue;
-                                var gCand = buildLeadGeneralAdjutantCand(gc, master.role, targetTroopData, leadBestW, leadCard, master.isSameBaseAsAce, master.targetMasterCost);
+                                var gCand = buildLeadGeneralAdjutantCand(gc, master.role, targetTroopData, master.slotWeather || leadBestW, leadCard, master.isExactOriginSlot);
                                 if (gCand) validGenCands.push(gCand);
                             }
+
+                            if (unusedForMaster.length === 0 && validGenCands.length === 0) return;
 
                             var bestCombo = SharedDB.findBestAdjutantCombo(mCard, unusedForMaster, currentAssigned, usedAdjutantCostMap[mCard.uniqueId], {
                                 baseCopyT: master.baseCopyVal,
@@ -1700,7 +1702,7 @@ window.LeadEngine = (function() {
             }
             currentLeadOptimizedSetup = bestSetup;
             render(bestSetup);
-            AppCards.setStatusLog("引率最適化完了 (Ver. 2.08a): 最大攻撃力 " + bestSetup.finalTotalDamage.toLocaleString());
+            AppCards.setStatusLog("引率最適化完了 (Ver. 2.13i): 最大攻撃力 " + bestSetup.finalTotalDamage.toLocaleString());
         } catch (err) {
             console.error("LeadEngine.run Error:", err);
             AppCards.setStatusLog("引率計算エラー: " + err.message, true);
@@ -1816,7 +1818,7 @@ window.LeadEngine = (function() {
                 <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 border-b border-gray-800 pb-4 gap-4">
                     <div>
                         <div class="flex flex-wrap items-center gap-1.5 mb-2">
-                            <span class="bg-amber-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">引率計算結果 (Ver. 2.08a)</span>
+                            <span class="bg-amber-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">引率計算結果 (Ver. 2.13i)</span>
                             ${extraBadges}
                             <h3 class="text-lg font-bold text-white ml-1">【出撃拠点: <span class="${originColor}">${originName}</span>】</h3>
                         </div>

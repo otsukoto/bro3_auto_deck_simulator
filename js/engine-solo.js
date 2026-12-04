@@ -1,6 +1,6 @@
 // ========================================================
-// 【単騎火力計算エンジン】js/engine-solo.js (Ver. 2.13)
-// 役割：単騎攻撃・破壊10枠最適化、手動「計算開始」ボタン設置(初期読み込み待ち解消)、全7兵科一括フル計算＆キャッシュ即時切替(0秒)、進捗付きLoading表示、兵科限定バフ判定(騎兵科/双兵科等)対応、副将覚醒無効化(覚:スキル割戻し)＆コスト変動対応、主将コピースキル(skills[0]基準・檄令非覚醒除算修正)、龍神/亀神/獣神/鬼神/天帝檄令＆覇超覇(supremacyLevel)補正対応、課金10%・号令切替高速化、「現在の副将のまま計算」事前反映、2パス反復2次元DP、一般副将レアリティ倍率（SL80%/L70%/UR60%/SR50%/R40%）＆警護「警悟」限定対応
+// 【単騎火力計算エンジン】js/engine-solo.js (Ver. 2.14)
+// 役割：単騎攻撃・破壊10枠最適化、内政官枠主将への一般副将「手動内政スキル（剴切の天襲令・斗魂令・勅令等）」アサイン対応（副将専用鏡不足時にレアリティ倍率SL80%/L70%/UR60%/SR50%/R40%で自動補完）、一般副将のコスト変動誤補正修正、出撃元スロット厳密判定(originSlotId)＆スロット別天候反映、憤帝撃系副次ダメージ文言による兵科誤判定防止、手動「計算開始」ボタン設置(初期読み込み待ち解消)、全7兵科一括フル計算＆キャッシュ即時切替(0秒)、進捗付きLoading表示、兵科限定バフ判定(騎兵科/双兵科等)対応、副将覚醒無効化(覚:スキル割戻し)対応、主将コピースキル(skills[0]基準・檄令非覚醒除算修正)、龍神/亀神/獣神/鬼神/天帝檄令＆覇超覇(supremacyLevel)補正対応、課金10%・号令切替高速化、「現在の副将のまま計算」事前反映、2パス反復2次元DP、警護「警悟」限定対応
 // ========================================================
 window.SoloEngine = (function() {
     var isBuff10 = false;
@@ -59,7 +59,7 @@ window.SoloEngine = (function() {
         area.className = "space-y-6";
         area.innerHTML =
             '<div class="bg-sangoku-dark border border-sangoku-cardBorder p-10 rounded-xl text-center space-y-4 shadow-lg">' +
-            '  <div class="text-base font-bold text-white"><i class="fa-solid fa-bolt text-amber-400 mr-2"></i>単騎火力 最適化計算（Ver. 2.13）</div>' +
+            '  <div class="text-base font-bold text-white"><i class="fa-solid fa-bolt text-amber-400 mr-2"></i>単騎火力 最適化計算（Ver. 2.13j）</div>' +
             '  <div class="text-xs text-gray-400">' + subMsg + '</div>' +
             '  <div class="pt-2">' +
             '    <button type="button" onclick="SoloEngine.startCalculation()" class="px-6 py-3 rounded-xl font-bold text-sm text-white bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 shadow-lg transition cursor-pointer">' +
@@ -145,6 +145,13 @@ window.SoloEngine = (function() {
         return name.indexOf('ﾃﾞｭｴﾙ') !== -1 || name.indexOf('デュエル') !== -1 ||
                desc.indexOf('デュエルと一部イベントで発動') !== -1 ||
                desc.indexOf('デュエル専用') !== -1 || desc.indexOf('デュエルでのみ') !== -1;
+    }
+
+    function stripSecondaryDamageClauses(text) {
+        if (!text) return '';
+        return String(text)
+            .replace(/確率[0-9\.]+[%％][^。]*?ダメージ(?:\([^)]*\)|（[^）]*）)?/g, ' ')
+            .replace(/守備側の[^\s、。]*?(?:武将|兵士|兵科)[^\s、。]*/g, ' ');
     }
 
     function getSelfMirrorCopyRatio(skill) {
@@ -284,7 +291,7 @@ window.SoloEngine = (function() {
         render(currentSetup);
         var sKey = currentSetup.selectedSoldierFilter || 'HAMMER';
         var sShort = (SOLDIER_META[sKey] && SOLDIER_META[sKey].short) || '単騎';
-        AppCards.setStatusLog("単騎倍率更新完了 (Ver. 2.13 / " + sShort + "): 最大攻撃力 " + currentSetup.finalTotalDamage.toLocaleString());
+        AppCards.setStatusLog("単騎倍率更新完了 (Ver. 2.13j / " + sShort + "): 最大攻撃力 " + currentSetup.finalTotalDamage.toLocaleString());
     }
 
     function parseSkill(skill, weatherObj, targetSoldierKey) {
@@ -305,6 +312,7 @@ window.SoloEngine = (function() {
 
         var res = Object.assign({}, empty);
         var normRawDesc = rawDesc.replace(/(\d),(\d{3})/g, '$1$2');
+        var cleanRawDesc = stripSecondaryDamageClauses(normRawDesc);
         var normDesc = (normRawDesc + " " + name).trim();
 
         var isAttackSkill = (name.indexOf("攻:") === 0 || name.indexOf("副攻:") === 0 || name.indexOf("攻防:") === 0 || name.indexOf("副攻防:") === 0);
@@ -343,7 +351,7 @@ window.SoloEngine = (function() {
             /(?:自身の攻撃力|この武将の攻撃力|全滅時も発動|討伐ゲージ|持ち帰る資源)/.test(normDesc)
         ));
 
-        var affectsGenerals = /(?:全武将|全ての武将|すべての武将|主将|武将|全軍)/.test(normRawDesc) && normRawDesc.indexOf("武将を除く") === -1;
+        var affectsGenerals = /(?:全武将|全ての武将|すべての武将|主将|武将|全軍)/.test(cleanRawDesc) && cleanRawDesc.indexOf("武将を除く") === -1;
         var isTrueSupportAura = !isAttackSkill && !isSelfOnly && (
             affectsGenerals ||
             isExplicitSupportOrNaisei
@@ -354,38 +362,38 @@ window.SoloEngine = (function() {
             res.mustBeSameBase = true;
         }
 
-        var isSoldierCompatible = SharedDB.isGeneralCompatibleWithSkillText(normRawDesc, targetSoldierKey);
+        var isSoldierCompatible = SharedDB.isGeneralCompatibleWithSkillText(cleanRawDesc, targetSoldierKey);
         if (!isSoldierCompatible && !res.isGekirei) {
             res.isLead = isSelfOnly;
             res.isSupport = !isSelfOnly && (isTrueSupportAura || isVarPrefix);
             return res;
         }
 
-        var wMult = calcWeatherMultSafe(normRawDesc, weatherObj, '攻撃');
+        var wMult = calcWeatherMultSafe(cleanRawDesc, weatherObj, '攻撃');
 
         var val = 0;
-        var m1 = normRawDesc.match(/(?:全武将|主将|[^\s、。・]*?科武将|武将|自身|全軍|全拠点)[^\n。]*?攻撃(?:力)?(?:(?:[と・、,\/]|及び|および)(?:防御(?:力)?|移動速度|移速|知力|討伐ゲージ|HP|体力))*\s*[がをのは]?\s*([0-9\.]+)[%％]/);
+        var m1 = cleanRawDesc.match(/(?:全武将|主将|[^\s、。・]*?科武将|武将|自身|全軍|全拠点)[^\n。]*?攻撃(?:力)?(?:(?:[と・、,\/]|及び|および)(?:防御(?:力)?|移動速度|移速|知力|討伐ゲージ|HP|体力))*\s*[がをのは]?\s*([0-9\.]+)[%％]/);
         if (m1) {
             val = parseFloat(m1[1]);
         } else {
-            var m2 = normRawDesc.match(/(?:兵士|軍|兵科|全兵)(?:[、，・,\/\s]+|と|及び|および)(?:[^\s、。]+科|全)?武将[^\n。]*?攻撃(?:力)?(?:(?:[と・、,\/]|及び|および)(?:防御(?:力)?|移動速度|移速|知力|討伐ゲージ|HP|体力))*\s*[がをのは]?\s*([0-9\.]+)[%％]/);
+            var m2 = cleanRawDesc.match(/(?:兵士|軍|兵科|全兵)(?:[、，・,\/\s]+|と|及び|および)(?:[^\s、。]+科|全)?武将[^\n。]*?攻撃(?:力)?(?:(?:[と・、,\/]|及び|および)(?:防御(?:力)?|移動速度|移速|知力|討伐ゲージ|HP|体力))*\s*[がをのは]?\s*([0-9\.]+)[%％]/);
             if (m2) {
                 val = parseFloat(m2[1]);
             } else {
-                var isTroopOnlyText = /(?:兵士|槍兵|弓兵|騎兵|剣兵|斧兵|双兵|錘兵)の攻撃/.test(normRawDesc) || normRawDesc.indexOf("武将を除く") !== -1;
+                var isTroopOnlyText = /(?:兵士|槍兵|弓兵|騎兵|剣兵|斧兵|双兵|錘兵)の攻撃/.test(cleanRawDesc) || cleanRawDesc.indexOf("武将を除く") !== -1;
                 if (!isTroopOnlyText || isAttackSkill) {
-                    var m3 = normRawDesc.match(/攻撃(?:力)?(?:(?:[と・、,\/]|及び|および)(?:防御(?:力)?|移動速度|移速|知力|討伐ゲージ|HP|体力))*\s*[がをのは]?\s*([0-9\.]+)[%％]/);
+                    var m3 = cleanRawDesc.match(/攻撃(?:力)?(?:(?:[と・、,\/]|及び|および)(?:防御(?:力)?|移動速度|移速|知力|討伐ゲージ|HP|体力))*\s*[がをのは]?\s*([0-9\.]+)[%％]/);
                     if (m3) val = parseFloat(m3[1]);
                 }
             }
         }
 
-        var mExtra = normRawDesc.match(/(?:更に|さらに)(?:攻撃(?:力)?(?:(?:[と・、,\/]|及び|および)(?:防御(?:力)?|移動速度|移速|知力|討伐ゲージ))*\s*[がをのは]?)?\s*([0-9\.]+)[%％]/);
+        var mExtra = cleanRawDesc.match(/(?:更に|さらに)(?:攻撃(?:力)?(?:(?:[と・、,\/]|及び|および)(?:防御(?:力)?|移動速度|移速|知力|討伐ゲージ))*\s*[がをのは]?)?\s*([0-9\.]+)[%％]/);
         if (mExtra) {
             var extraV = parseFloat(mExtra[1]);
-            if (normRawDesc.indexOf("晴天候") !== -1 || normRawDesc.indexOf("晴天") !== -1) {
+            if (cleanRawDesc.indexOf("晴天候") !== -1 || cleanRawDesc.indexOf("晴天") !== -1) {
                 if (weatherObj === 'SUN') val += extraV;
-            } else if (normRawDesc.indexOf("曇") !== -1 || normRawDesc.indexOf("雨") !== -1 || normRawDesc.indexOf("雪") !== -1 || normRawDesc.indexOf("荒天") !== -1 || normRawDesc.indexOf("陰天") !== -1 || normRawDesc.indexOf("悪天候") !== -1) {
+            } else if (cleanRawDesc.indexOf("曇") !== -1 || cleanRawDesc.indexOf("雨") !== -1 || cleanRawDesc.indexOf("雪") !== -1 || cleanRawDesc.indexOf("荒天") !== -1 || cleanRawDesc.indexOf("陰天") !== -1 || cleanRawDesc.indexOf("悪天候") !== -1) {
                 if (['CLOUD', 'RAIN', 'SNOW'].indexOf(weatherObj) !== -1) val += extraV;
             } else {
                 val += extraV;
@@ -426,7 +434,13 @@ window.SoloEngine = (function() {
         return res;
     }
 
-    function buildSoloGeneralAdjutantCand(gCard, masterRole, weatherObj, isSameBaseAsAce, targetMasterRarity, targetSoldierKey, targetMasterCost) {
+    // =========================================================================
+    // 一般武将を副将にセットした時の第1スキル評価
+    // 1. 内政官枠主将(masterRole === 'active')には、パッシブだけでなく手動内政スキル（剴切の天襲令・斗魂令・勅令等）も同時発動可能として採用
+    // 2. 副将時は覚醒無効（覚:）のため、覚醒対象スキルなら覚醒倍率（3〜4倍）で割り戻す
+    // 3. 一般副将自身のスキル効果（自身のコスト基準値）にレアリティ別発動倍率（SL80%/L70%/UR60%/SR50%/R40%）を適用（檄令はエースのコスト・レアリティ基準×レアリティ倍率）
+    // =========================================================================
+    function buildSoloGeneralAdjutantCand(gCard, masterRole, weatherObj, isExactOriginSlot, aceRarity, targetSoldierKey, aceCost) {
         if (!gCard || SharedDB.isHaBusho(gCard) || SharedDB.isMirrorCard(gCard.name)) return null;
         var skills = gCard.skills || [];
         if (skills.length === 0 || !skills[0]) return null;
@@ -434,24 +448,36 @@ window.SoloEngine = (function() {
         var sName = String(s0.name || '').trim();
         if (!sName || sName.indexOf('覚:') === 0 || sName.indexOf('副覚:') === 0 || isDuelSkill(s0)) return null;
 
+        var isAttackFirst = (sName.indexOf('攻:') === 0 || sName.indexOf('副攻:') === 0 || sName.indexOf('攻防:') === 0 || sName.indexOf('副攻防:') === 0);
+        if (masterRole !== 'lead' && isAttackFirst) return null;
+
         var adjRatio = getGeneralAdjutantRarityRatio(gCard.rarity);
         var p0 = parseSkill(s0, weatherObj, targetSoldierKey);
-        var gk0 = SharedDB.getGekireiBonus(s0, gCard, targetMasterCost || 4.5, targetMasterRarity || 'SL');
+        var gk0 = SharedDB.getGekireiBonus(s0, gCard, aceCost || 4.5, aceRarity || 'SL');
         var gkAdd = Math.floor(((gk0 && gk0.bonus) || 0) * adjRatio);
 
-        if (masterRole !== 'lead' && (!p0.isSupport || !p0.isPassive)) return null;
-        if (masterRole === 'guard' && !p0.isGuard) return null;
-        if (!isSameBaseAsAce && p0.mustBeSameBase) return null;
+        if (masterRole === 'active') {
+            // 内政官枠の主将には、パッシブスキルまたは手動内政スキル（襲令・斗魂令・勅令など）が有効
+            if (!p0.isSupport && gkAdd <= 0) return null;
+            if (!p0.isPassive && !p0.isNaiseiActive && gkAdd <= 0) return null;
+        } else if (masterRole === 'passive' || masterRole === 'support') {
+            if ((!p0.isSupport || !p0.isPassive) && gkAdd <= 0) return null;
+        } else if (masterRole === 'guard') {
+            if (!p0.isSupport || !p0.isPassive || !p0.isGuard) return null;
+        }
+
+        if (!isExactOriginSlot && p0.mustBeSameBase) return null;
 
         var rawGVal = (masterRole === 'lead') ? SharedDB.safeNum(p0.leadBuff, 0) : SharedDB.safeNum(p0.gMult, 0);
 
+        // 副将時は覚醒無効のため、第1スキルが覚醒対象なら覚醒倍率（3〜4倍）で割って素の値に戻す
         var awakeInfo = SharedDB.getAwakeningInfo(gCard);
         if (awakeInfo.hasAwakening && awakeInfo.isFirstSkillTarget && awakeInfo.multiplier > 1.0) {
             rawGVal = rawGVal / awakeInfo.multiplier;
         }
 
-        var costRatio = SharedDB.calcCostAdjustedRatio(s0, SharedDB.safeNum(gCard.cost, 4.5), SharedDB.safeNum(targetMasterCost, 4.5));
-        var gVal = rawGVal * adjRatio * costRatio;
+        // 一般副将自身のスキルは副将自身のコスト値（説明文記載値）× レアリティ発動倍率
+        var gVal = rawGVal * adjRatio;
         if (gVal <= 0 && gkAdd <= 0) return null;
 
         var cleanSName = sName.replace(/^(?:攻防|攻|防|変|副攻|副防|副変):/, '').replace(/LV[0-9]+$/i, '');
@@ -1055,13 +1081,13 @@ window.SoloEngine = (function() {
                     var pEvC = spC && spC.eval;
                     var nEvC = spC && spC.naiseiEval;
                     var isGuardRoleC = Boolean(pEvC && pEvC.canBeGuardSlot);
-                    var masterRoleC = isGuardRoleC ? 'guard' : 'support';
+                    var isActiveNaiseiRoleC = Boolean(nEvC && nEvC.canBeNaiseiSlot);
+                    var masterRoleC = isActiveNaiseiRoleC ? 'active' : (isGuardRoleC ? 'guard' : 'passive');
 
                     var kMultC = SharedDB.getKakuseiMultiplier(c);
                     var isGkCardC = Boolean(pEvC && pEvC.isGekirei && pEvC.firstRawAdd > 0);
                     var firstRawC = isGkCardC ? SharedDB.safeNum(pEvC.firstRawAdd, 0) : 0;
                     var firstGValC = Math.max(SharedDB.safeNum(pEvC && pEvC.firstGMult, 0), SharedDB.safeNum(nEvC && nEvC.naiseiFirstGMult, 0));
-                    var cOrigCost = SharedDB.safeNum(c.originalCost !== undefined ? c.originalCost : c.cost, 4.5);
 
                     c.fukusho.forEach(function(rawFk) {
                         var inf = SharedDB.getMirrorSkillInfo(rawFk);
@@ -1075,7 +1101,7 @@ window.SoloEngine = (function() {
                                 preExistingAdjGMap[c.uniqueId] += (firstGValC / kMultC) * (rate / 100);
                             }
                         } else {
-                            var gCand = buildSoloGeneralAdjutantCand(rawFk, masterRoleC, curRefW, true, 'SL', null, cOrigCost);
+                            var gCand = buildSoloGeneralAdjutantCand(rawFk, masterRoleC, curRefW, true, 'SL', null, 4.5);
                             if (gCand) {
                                 preExistingAdjGMap[c.uniqueId] += SharedDB.safeNum(gCand.genGMult, 0);
                                 preExistingAdjGkMap[c.uniqueId] += SharedDB.safeNum(gCand.genRaw, 0);
@@ -1532,9 +1558,9 @@ window.SoloEngine = (function() {
                             var sVal = SharedDB.safeNum(parseSkill(firstS, leadBestWeather, leadSoldierKey).leadBuff, leadItem.firstGMult || 0);
                             var kMult = SharedDB.getKakuseiMultiplier(leadCard);
                             masterList.push({
-                                role: 'lead', card: leadCard, isSameBaseAsAce: true,
+                                role: 'lead', card: leadCard, isExactOriginSlot: true,
+                                slotWeather: leadBestWeather,
                                 targetSoldierKey: leadSoldierKey,
-                                targetMasterCost: masterOrigCost,
                                 originalCost: masterOrigCost,
                                 maxCost: SharedDB.safeNum(leadCard.maxFukushoCost, 4.5),
                                 firstSkillVal: sVal, baseCopyVal: sVal / kMult, firstSkillObj: firstS, isGekirei: false, firstRawAdd: 0, baseCopyRawAdd: 0
@@ -1547,12 +1573,13 @@ window.SoloEngine = (function() {
                                 var firstS2 = (it.card.skills && it.card.skills[0]) || {};
                                 var sVal2 = SharedDB.safeNum(it.firstGMult, 0);
                                 var kMult2 = SharedDB.getKakuseiMultiplier(it.card);
-                                var isSameBaseSlot = isHonkyoAttack ? (sId.indexOf('h') === 0) : (sId.indexOf('k') === 0);
+                                var isExactOrigin = (sId === originSlotId);
+                                var slotW = shouldAutoWeather ? (it.weather || leadBestWeather) : (AppCards.slotWeathers[sId] || it.weather || leadBestWeather);
                                 var itOrigC = SharedDB.safeNum(it.card.originalCost !== undefined ? it.card.originalCost : it.card.cost, 4.5);
                                 masterList.push({
-                                    role: 'active', slotId: sId, card: it.card, isSameBaseAsAce: isSameBaseSlot,
+                                    role: 'active', slotId: sId, card: it.card, isExactOriginSlot: isExactOrigin,
+                                    slotWeather: slotW,
                                     targetSoldierKey: leadSoldierKey,
-                                    targetMasterCost: itOrigC,
                                     originalCost: itOrigC,
                                     maxCost: SharedDB.safeNum(it.card.maxFukushoCost, 4.5),
                                     firstSkillVal: sVal2, baseCopyVal: sVal2 / kMult2, firstSkillObj: firstS2, isGekirei: false, firstRawAdd: 0, baseCopyRawAdd: 0
@@ -1568,9 +1595,9 @@ window.SoloEngine = (function() {
                                 var kMult3 = SharedDB.getKakuseiMultiplier(p.card);
                                 var pOrigC = SharedDB.safeNum(p.card.originalCost !== undefined ? p.card.originalCost : p.card.cost, 4.5);
                                 masterList.push({
-                                    role: 'passive', card: p.card, isSameBaseAsAce: isHonkyoAttack,
+                                    role: 'passive', card: p.card, isExactOriginSlot: isHonkyoAttack,
+                                    slotWeather: leadBestWeather,
                                     targetSoldierKey: leadSoldierKey,
-                                    targetMasterCost: pOrigC,
                                     originalCost: pOrigC,
                                     maxCost: SharedDB.safeNum(p.card.maxFukushoCost, 4.5),
                                     firstSkillVal: fG, baseCopyVal: fG / kMult3, firstSkillObj: firstS3, isGekirei: Boolean(p.isGekirei && fRaw > 0),
@@ -1586,9 +1613,9 @@ window.SoloEngine = (function() {
                                 var kMult3 = SharedDB.getKakuseiMultiplier(p.card);
                                 var pOrigC2 = SharedDB.safeNum(p.card.originalCost !== undefined ? p.card.originalCost : p.card.cost, 4.5);
                                 masterList.push({
-                                    role: 'passive', card: p.card, isSameBaseAsAce: !isHonkyoAttack,
+                                    role: 'passive', card: p.card, isExactOriginSlot: !isHonkyoAttack,
+                                    slotWeather: leadBestWeather,
                                     targetSoldierKey: leadSoldierKey,
-                                    targetMasterCost: pOrigC2,
                                     originalCost: pOrigC2,
                                     maxCost: SharedDB.safeNum(p.card.maxFukushoCost, 4.5),
                                     firstSkillVal: fG, baseCopyVal: fG / kMult3, firstSkillObj: firstS3, isGekirei: Boolean(p.isGekirei && fRaw > 0),
@@ -1604,9 +1631,9 @@ window.SoloEngine = (function() {
                                 var kMult3 = SharedDB.getKakuseiMultiplier(p.card);
                                 var gOrigC = SharedDB.safeNum(p.card.originalCost !== undefined ? p.card.originalCost : p.card.cost, 4.5);
                                 masterList.push({
-                                    role: 'guard', card: p.card, isSameBaseAsAce: isHonkyoAttack,
+                                    role: 'guard', card: p.card, isExactOriginSlot: isHonkyoAttack,
+                                    slotWeather: leadBestWeather,
                                     targetSoldierKey: leadSoldierKey,
-                                    targetMasterCost: gOrigC,
                                     originalCost: gOrigC,
                                     maxCost: SharedDB.safeNum(p.card.maxFukushoCost, 4.5),
                                     firstSkillVal: fG, baseCopyVal: fG / kMult3, firstSkillObj: firstS3, isGekirei: Boolean(p.isGekirei && fRaw > 0),
@@ -1622,9 +1649,9 @@ window.SoloEngine = (function() {
                                 var kMult3 = SharedDB.getKakuseiMultiplier(p.card);
                                 var gOrigC2 = SharedDB.safeNum(p.card.originalCost !== undefined ? p.card.originalCost : p.card.cost, 4.5);
                                 masterList.push({
-                                    role: 'guard', card: p.card, isSameBaseAsAce: !isHonkyoAttack,
+                                    role: 'guard', card: p.card, isExactOriginSlot: !isHonkyoAttack,
+                                    slotWeather: leadBestWeather,
                                     targetSoldierKey: leadSoldierKey,
-                                    targetMasterCost: gOrigC2,
                                     originalCost: gOrigC2,
                                     maxCost: SharedDB.safeNum(p.card.maxFukushoCost, 4.5),
                                     firstSkillVal: fG, baseCopyVal: fG / kMult3, firstSkillObj: firstS3, isGekirei: Boolean(p.isGekirei && fRaw > 0),
@@ -1635,7 +1662,7 @@ window.SoloEngine = (function() {
 
                         masterList.forEach(function(m) {
                             var rWeight = (SharedDB.RARITY_ORDER[String(m.card.rarity || 'SL').toUpperCase()] || 1) * 10000000;
-                            var roleWeight = (m.role === 'lead') ? 100000000 : 0;
+                            var roleWeight = (m.role === 'lead') ? 100000000 : ((m.role === 'active' && m.isExactOriginSlot) ? 5000000 : 0);
                             m.priority = roleWeight + rWeight + (m.isGekirei ? (m.firstRawAdd * guardMultFactor) : (m.firstSkillVal * 1000));
                             adjutantAddedBuffMap[m.card.uniqueId] = 0;
                             adjutantAddedGekireiMap[m.card.uniqueId] = 0;
@@ -1679,7 +1706,7 @@ window.SoloEngine = (function() {
                                             adjutantAddedBuffMap[mCard.uniqueId] += addB0;
                                         }
                                     } else {
-                                        var gCandEx = buildSoloGeneralAdjutantCand(rawFk, master.role, leadBestWeather, master.isSameBaseAsAce, masterRarity, master.targetSoldierKey, master.targetMasterCost);
+                                        var gCandEx = buildSoloGeneralAdjutantCand(rawFk, master.role, master.slotWeather || leadBestWeather, master.isExactOriginSlot, masterRarity, master.targetSoldierKey, masterCost);
                                         if (gCandEx) {
                                             var fkId2 = String(rawFk.uniqueId || rawFk.id || rawFk.cardNo || '');
                                             var fkNo2 = String(rawFk.cardNo || fkId2);
@@ -1750,17 +1777,20 @@ window.SoloEngine = (function() {
 
                                 if (currentAssigned.length >= maxSlots) return;
 
-                                var unusedForMaster = availableMirrors.filter(function(fk) {
+                                var canUseMirror = (master.role === 'lead') || (master.isGekirei ? (master.baseCopyRawAdd > 0) : (master.baseCopyVal > 0));
+                                var unusedForMaster = canUseMirror ? availableMirrors.filter(function(fk) {
                                     return !usedMirrorIds.has(fk.uniqueId) && !usedMirrorNos.has(fk.cardNo);
-                                });
+                                }) : [];
                                 var validGenCands = [];
                                 for (var gi = 0; gi < availableGeneralPool.length; gi++) {
                                     var gc = availableGeneralPool[gi];
                                     var gcNo = gc.cardNo || gc.uniqueId;
                                     if (usedMirrorIds.has(gc.uniqueId) || usedMirrorNos.has(gcNo)) continue;
-                                    var gCand = buildSoloGeneralAdjutantCand(gc, master.role, leadBestWeather, master.isSameBaseAsAce, masterRarity, master.targetSoldierKey, master.targetMasterCost);
+                                    var gCand = buildSoloGeneralAdjutantCand(gc, master.role, master.slotWeather || leadBestWeather, master.isExactOriginSlot, masterRarity, master.targetSoldierKey, masterCost);
                                     if (gCand) validGenCands.push(gCand);
                                 }
+
+                                if (unusedForMaster.length === 0 && validGenCands.length === 0) return;
 
                                 var bestCombo = SharedDB.findBestAdjutantCombo(mCard, unusedForMaster, currentAssigned, usedAdjutantCostMap[mCard.uniqueId], {
                                     baseCopyG: master.isGekirei ? 0 : master.baseCopyVal,
@@ -1907,7 +1937,7 @@ window.SoloEngine = (function() {
                 activeSetup.selectedSoldierFilter = selectedSoldierFilter;
                 currentSetup = activeSetup;
                 render(activeSetup);
-                AppCards.setStatusLog("単騎全7兵科 最適化完了 (Ver. 2.13 / " + SOLDIER_META[selectedSoldierFilter].short + "): 最大攻撃力 " + activeSetup.finalTotalDamage.toLocaleString());
+                AppCards.setStatusLog("単騎全7兵科 最適化完了 (Ver. 2.13j / " + SOLDIER_META[selectedSoldierFilter].short + "): 最大攻撃力 " + activeSetup.finalTotalDamage.toLocaleString());
             }
 
             processNextSoldier();
@@ -1922,7 +1952,6 @@ window.SoloEngine = (function() {
         if (!uCards || uCards.length === 0) return;
         var curSig = getCurrentSignature();
 
-        // 既に計算済みかつ条件変更なし（天候変更など）の場合のみ再計算・再描画
         if (!shouldAutoWeather && cacheSignature === curSig && selectedSoldierFilter && allSoldierSetupsCache[selectedSoldierFilter]) {
             executeCalculation(false);
             return;
@@ -1932,7 +1961,6 @@ window.SoloEngine = (function() {
             return;
         }
 
-        // 未計算または条件変更時は自動で重い計算を走らせず、開始ボタンを表示
         calcSessionId++;
         clearAllSoldierCache();
         renderStartPrompt();
@@ -2098,7 +2126,7 @@ window.SoloEngine = (function() {
                 <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 border-b border-gray-800 pb-4 gap-4">
                     <div>
                         <div class="flex flex-wrap items-center gap-1.5 mb-2">
-                            <span class="text-[10px] font-bold px-2 py-0.5 rounded shadow ${curMeta.badgeColor}">${curMeta.short}単騎 (Ver. 2.13)</span>
+                            <span class="text-[10px] font-bold px-2 py-0.5 rounded shadow ${curMeta.badgeColor}">${curMeta.short}単騎 (Ver. 2.13j)</span>
                             ${extraBadges}
                             <h3 class="text-lg font-bold text-white ml-1">【出撃拠点: <span class="${originColor}">${originName}</span>】</h3>
                         </div>
@@ -2207,11 +2235,10 @@ window.SoloEngine = (function() {
                 cachedSetup.selectedSoldierFilter = normKey;
                 currentSetup = cachedSetup;
                 render(cachedSetup);
-                AppCards.setStatusLog("単騎表示切替 (Ver. 2.13 / " + SOLDIER_META[normKey].short + "): 最大攻撃力 " + cachedSetup.finalTotalDamage.toLocaleString());
+                AppCards.setStatusLog("単騎表示切替 (Ver. 2.13j / " + SOLDIER_META[normKey].short + "): 最大攻撃力 " + cachedSetup.finalTotalDamage.toLocaleString());
                 return;
             }
 
-            // 未計算状態で兵科ボタンが押された場合はそのまま全兵科計算を開始
             executeCalculation(true);
         },
         setBuff10: function(val) {

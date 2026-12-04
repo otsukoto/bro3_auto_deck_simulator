@@ -1,6 +1,6 @@
 // ========================================================
-// 【アプリ統合・カード管理】js/shared-cards.js (Ver. 2.09)
-// 役割：全カードJSON読込・フィルタ・除外設定、超覇レベル(supremacyLevel)保持、スロット別天候管理、単騎・引率・兵士防御の各計算エンジン制御
+// 【アプリ統合・カード管理】js/shared-cards.js (Ver. 2.14)
+// 役割：全カードJSON読込・フィルタ・除外設定、defenseDetails/baseDefenseDetails対応、超覇レベル(supremacyLevel)保持、スロット別天候管理、単騎・引率・兵士防御・武将防御の各計算エンジン制御
 // ========================================================
 window.AppCards = (function() {
     var state = {
@@ -53,7 +53,7 @@ window.AppCards = (function() {
             var keys = Object.keys(obj);
             for (var ki = 0; ki < keys.length; ki++) {
                 var k = keys[ki];
-                if (['skills', 'fukusho', 'skill', 'skill_list', 'fukusho_cards', 'assist', 'card', 'defenses'].indexOf(k) === -1) {
+                if (['skills', 'fukusho', 'skill', 'skill_list', 'fukusho_cards', 'assist', 'card', 'defenses', 'defenseDetails', 'baseDefenseDetails'].indexOf(k) === -1) {
                     if (obj[k] && typeof obj[k] === 'object' && !Array.isArray(obj[k])) childDictCount++;
                 }
             }
@@ -157,7 +157,9 @@ window.AppCards = (function() {
     }
 
     function extractTroopDefenses(c, fallbackDef) {
-        var defObj = (c && typeof c.defense === 'object' && c.defense !== null) ? c.defense :
+        var defObj = (c && typeof c.baseDefenseDetails === 'object' && c.baseDefenseDetails !== null) ? c.baseDefenseDetails :
+                     (c && typeof c.defenseDetails === 'object' && c.defenseDetails !== null) ? c.defenseDetails :
+                     (c && typeof c.defense === 'object' && c.defense !== null) ? c.defense :
                      (c && typeof c.defenses === 'object' && c.defenses !== null) ? c.defenses : {};
 
         var pickDef = function(keys) {
@@ -174,13 +176,13 @@ window.AppCards = (function() {
         };
 
         return {
-            defInfantry: pickDef(['defInfantry', 'infantryDef', 'infantry_def', 'def_infantry', 'hoheiDef', 'hohei_def', 'def_hohei', 'swordDef', 'sword_def', 'def_sword', 'kenDef', 'ken_def', 'infantry', 'sword', '歩兵防御', '歩防御', '剣兵防御']),
-            defSpear:    pickDef(['defSpear', 'spearDef', 'spear_def', 'def_spear', 'yariDef', 'yari_def', 'def_yari', 'spear', '槍兵防御', '槍防御']),
-            defBow:      pickDef(['defBow', 'bowDef', 'bow_def', 'def_bow', 'yumiDef', 'yumi_def', 'def_yumi', 'bow', '弓兵防御', '弓防御']),
-            defCav:      pickDef(['defCav', 'cavDef', 'cav_def', 'cavalryDef', 'cavalry_def', 'def_cav', 'def_cavalry', 'kiheiDef', 'kihei_def', 'cav', 'cavalry', '騎兵防御', '騎防御']),
-            defAxe:      pickDef(['defAxe', 'axeDef', 'axe_def', 'def_axe', 'onoDef', 'ono_def', 'def_ono', 'axe', '斧兵防御', '斧防御']),
-            defDouble:   pickDef(['defDouble', 'doubleDef', 'double_def', 'twinDef', 'twin_def', 'def_double', 'def_twin', 'souDef', 'sou_def', 'double', 'twin', '双兵防御', '双防御']),
-            defHammer:   pickDef(['defHammer', 'hammerDef', 'hammer_def', 'def_hammer', 'suiDef', 'sui_def', 'tsuchiDef', 'hammer', '錘兵防御', '錘防御'])
+            defInfantry: pickDef(['歩兵', 'defInfantry', 'infantryDef', 'infantry_def', 'def_infantry', 'hoheiDef', 'hohei_def', 'def_hohei', 'swordDef', 'sword_def', 'def_sword', 'kenDef', 'ken_def', 'infantry', 'sword', '歩兵防御', '歩防御', '剣兵防御']),
+            defSpear:    pickDef(['槍兵', 'defSpear', 'spearDef', 'spear_def', 'def_spear', 'yariDef', 'yari_def', 'def_yari', 'spear', '槍兵防御', '槍防御']),
+            defBow:      pickDef(['弓兵', 'defBow', 'bowDef', 'bow_def', 'def_bow', 'yumiDef', 'yumi_def', 'def_yumi', 'bow', '弓兵防御', '弓防御']),
+            defCav:      pickDef(['騎兵', 'defCav', 'cavDef', 'cav_def', 'cavalryDef', 'cavalry_def', 'def_cav', 'def_cavalry', 'kiheiDef', 'kihei_def', 'cav', 'cavalry', '騎兵防御', '騎防御']),
+            defAxe:      pickDef(['斧兵', 'defAxe', 'axeDef', 'axe_def', 'def_axe', 'onoDef', 'ono_def', 'def_ono', 'axe', '斧兵防御', '斧防御']),
+            defDouble:   pickDef(['双兵', 'defDouble', 'doubleDef', 'double_def', 'twinDef', 'twin_def', 'def_double', 'def_twin', 'souDef', 'sou_def', 'double', 'twin', '双兵防御', '双防御']),
+            defHammer:   pickDef(['錘兵', 'defHammer', 'hammerDef', 'hammer_def', 'def_hammer', 'suiDef', 'sui_def', 'tsuchiDef', 'hammer', '錘兵防御', '錘防御'])
         };
     }
 
@@ -292,6 +294,8 @@ window.AppCards = (function() {
                 uniqueId: String((c && c.uniqueId) || ('card_' + idx + '_' + Math.random().toString(36).substring(2, 7))),
                 cardNo: rawNo, name: name, rarity: rawRarity, country: country,
                 attack: atk, baseAttack: baseAtk, defense: def, baseDefense: baseDef,
+                defenseDetails: (c && typeof c.defenseDetails === 'object') ? c.defenseDetails : null,
+                baseDefenseDetails: (c && typeof c.baseDefenseDetails === 'object') ? c.baseDefenseDetails : null,
                 defInfantry: troopDefs.defInfantry,
                 defSpear: troopDefs.defSpear,
                 defBow: troopDefs.defBow,
@@ -335,6 +339,8 @@ window.AppCards = (function() {
                 if (refCard) {
                     if (fk.baseAttack === undefined && fk.attack === undefined) fk.baseAttack = refCard.baseAttack;
                     if (fk.baseDefense === undefined && fk.defense === undefined) fk.baseDefense = refCard.baseDefense;
+                    if (!fk.baseDefenseDetails && refCard.baseDefenseDetails) fk.baseDefenseDetails = refCard.baseDefenseDetails;
+                    if (!fk.defenseDetails && refCard.defenseDetails) fk.defenseDetails = refCard.defenseDetails;
                     if (fk.speed === undefined) fk.speed = refCard.speed;
                     if (!fk.rarity) fk.rarity = refCard.rarity;
                     if (!fk.country) fk.country = refCard.country;
@@ -367,6 +373,7 @@ window.AppCards = (function() {
         if (tabName === 'solo' && window.SoloEngine) SoloEngine.run(true);
         else if (tabName === 'lead' && window.LeadEngine) LeadEngine.run(true);
         else if (tabName === 'def' && window.DefEngine) DefEngine.run(true);
+        else if (tabName === 'gendef' && window.GenDefEngine) GenDefEngine.run(true);
         else if (tabName === 'hokubatsu' && window.HokubatsuEngine) HokubatsuEngine.run(true);
     }
 
@@ -379,6 +386,7 @@ window.AppCards = (function() {
         if (activeTab && activeTab.dataset.tab === 'solo') SoloEngine.run(false);
         else if (activeTab && activeTab.dataset.tab === 'lead') LeadEngine.run(false);
         else if (activeTab && activeTab.dataset.tab === 'def' && window.DefEngine) DefEngine.run(false);
+        else if (activeTab && activeTab.dataset.tab === 'gendef' && window.GenDefEngine) GenDefEngine.run(false);
         else if (activeTab && activeTab.dataset.tab === 'hokubatsu' && window.HokubatsuEngine) HokubatsuEngine.run(false);
     }
 
@@ -390,6 +398,7 @@ window.AppCards = (function() {
         if (activeTab && activeTab.dataset.tab === 'solo') SoloEngine.run(true);
         else if (activeTab && activeTab.dataset.tab === 'lead') LeadEngine.run(true);
         else if (activeTab && activeTab.dataset.tab === 'def' && window.DefEngine) DefEngine.run(true);
+        else if (activeTab && activeTab.dataset.tab === 'gendef' && window.GenDefEngine) GenDefEngine.run(true);
         else if (activeTab && activeTab.dataset.tab === 'hokubatsu' && window.HokubatsuEngine) HokubatsuEngine.run(true);
     }
 
@@ -425,6 +434,7 @@ window.AppCards = (function() {
         if (activeTab && activeTab.dataset.tab === 'solo') SoloEngine.run(false);
         else if (activeTab && activeTab.dataset.tab === 'lead') LeadEngine.run(false);
         else if (activeTab && activeTab.dataset.tab === 'def' && window.DefEngine) DefEngine.run(false);
+        else if (activeTab && activeTab.dataset.tab === 'gendef' && window.GenDefEngine) GenDefEngine.run(false);
         else if (activeTab && activeTab.dataset.tab === 'hokubatsu' && window.HokubatsuEngine) HokubatsuEngine.run(false);
     }
 

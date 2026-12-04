@@ -1,6 +1,6 @@
 // ========================================================
-// 【兵士防御計算エンジン】js/engine-def.js (Ver. 2.13)
-// 役割：拠点防衛・南蛮太守5枠最適化、内政官スキルの自己鏡(主将の帝明鏡/帝明鑑)合算修正(1080×3+1080×2=5400%対応)、fukusho要素のレアリティ自動補完、2.10f以降の副将重複No選出バグ修正(正規化cardNo・uniqueIdによる完全重複排除)、副将の同一No禁止＆主将同名禁止＆同一主将への同名副将重複配置禁止、副将レアリティ上限(主将レアリティ以下・L主将にSL不可)厳守、鏡/錬鏡/明鏡の同一レアリティ制限＆錬鏡の同一勢力限定効果の厳密適用、内政官スキル副将の数値反映確実化、副将コスト上限(主将コスト以下＆最大副将コスト以下)厳守、本拠/拠点＋防衛切替＆本拠30-拠点25/本拠25-拠点30コスト切替の誤非表示防止と常時表示保証、高地(×1.2)スライドボタンを「防御力10%UP (課金)」の横へ自動配置(HTML編集不要)、旧「防衛する兵種」「防衛兵数」「兵科相性倍率」のみピンポイント非表示、8兵種(重盾兵・戦斧兵・双剣兵・大錘兵・重装槍兵・重装弓兵・重装騎兵・禁軍兵)×7兵科防御力(歩兵防御力/槍兵防御力/弓兵防御力/騎兵防御力/斧兵防御力/双兵防御力/錘兵防御力)の7種類一覧表示対応、8兵数入力欄＆トータル防御力表示対応、低コスト高数値パッシブ武将(曹憲・曹節・曹華等)は通常デッキ枠へ優先温存、副将込みトータル最大値・複数アクティブスキル合算・拠点縛り内政官優先対応
+// 【兵士防御計算エンジン】js/engine-def.js (Ver. 2.14)
+// 役割：拠点防衛・南蛮太守5枠最適化、内政官枠主将への一般副将「手動防御内政スキル」自動補完（副将専用鏡不足時にレアリティ倍率SL80%/L70%/UR60%/SR50%/R40%で自動採用）、一般副将のコスト変動誤補正＆isGeneralSkill未設定バグ修正、スロット別天候反映、7兵科別武将防御力(baseDefenseDetails/defenseDetails)＆副将防御加算の反映、兵・武将で別記載の防御スキルは高い方を武将防御バフに採用、パッシブ武将の副将込み見込み値評価、本拠⇔拠点コスト端数スワップ＆空き枠再充填、内政官スキルの自己鏡合算修正＆fukushoレアリティ自動補完、副将重複No完全排除・主将同名禁止・同一主将への同名副将重複配置禁止、高地(×1.2)スライドボタン自動配置、8兵種×7兵科防御力一覧表示対応
 // ========================================================
 window.DefEngine = (function() {
     var isDefBuff10 = false;
@@ -306,7 +306,7 @@ window.DefEngine = (function() {
             if (gScore <= 0) continue;
 
             candList.push({
-                item: Object.assign({}, gc, { cardNo: gNo || String(gc.cardNo || '') }),
+                item: Object.assign({}, gc, { cardNo: gNo || String(gc.cardNo || ''), isGeneralSkill: true }),
                 cost: gCost,
                 addT: gT,
                 addG: gG,
@@ -742,6 +742,13 @@ window.DefEngine = (function() {
                desc.indexOf('デュエル専用') !== -1 || desc.indexOf('デュエルでのみ') !== -1;
     }
 
+    function stripSecondaryDamageClauses(text) {
+        if (!text) return '';
+        return String(text)
+            .replace(/確率[0-9\.]+[%％][^。]*?ダメージ(?:\([^)]*\)|（[^）]*）)?/g, ' ')
+            .replace(/守備側の[^\s、。]*?(?:武将|兵士|兵科)[^\s、。]*/g, ' ');
+    }
+
     function getSelfMirrorCopyRatio(skill) {
         return SharedDB.getMasterMirrorCopyRate(skill);
     }
@@ -828,6 +835,7 @@ window.DefEngine = (function() {
         if (cached) return cached;
 
         var normDesc = rawDesc.replace(/(\d),(\d{3})/g, '$1$2');
+        var cleanDesc = stripSecondaryDamageClauses(normDesc);
         var full = (normDesc + ' ' + name).trim();
         var res = Object.assign({}, empty);
         if (!full) {
@@ -858,7 +866,7 @@ window.DefEngine = (function() {
 
         if (name.indexOf('防:') === 0 || name.indexOf('副防:') === 0 || name.indexOf('攻防:') === 0 || name.indexOf('副攻防:') === 0 || name.indexOf('変:') === 0 || name.indexOf('副変:') === 0) {
             res.isDefSkill = true;
-        } else if (normDesc.indexOf('防御力') !== -1 || normDesc.indexOf('受けるダメージを') !== -1) {
+        } else if (cleanDesc.indexOf('防御力') !== -1 || cleanDesc.indexOf('受けるダメージを') !== -1) {
             res.isDefSkill = true;
         }
 
@@ -867,9 +875,9 @@ window.DefEngine = (function() {
             return res;
         }
 
-        var wMult = calcWeatherMultSafe(normDesc, weatherObj, '防御');
+        var wMult = calcWeatherMultSafe(cleanDesc, weatherObj, '防御');
 
-        var mSameC = normDesc.match(/同一勢力\((魏|呉|蜀|他)\)の武将1枚につき([0-9\.]+)[%％]/);
+        var mSameC = cleanDesc.match(/同一勢力\((魏|呉|蜀|他)\)の武将1枚につき([0-9\.]+)[%％]/);
         if (mSameC) {
             res.reqCountry = mSameC[1];
             res.perSameCountryMult = parseFloat(mSameC[2]) * wMult;
@@ -883,7 +891,7 @@ window.DefEngine = (function() {
             res.isManualNaisei = true;
         }
 
-        var mRed = normDesc.match(/受けるダメージを([0-9\.]+)[%％]軽減/);
+        var mRed = cleanDesc.match(/受けるダメージを([0-9\.]+)[%％]軽減/);
         if (mRed) {
             res.dmgReduce = parseFloat(mRed[1]);
         }
@@ -893,45 +901,55 @@ window.DefEngine = (function() {
         if (targetTroopData.type === '天兵') troopWords.push('天兵', '天兵科');
         else if (targetTroopData.type === '鋭兵') troopWords.push('鋭兵', '鋭兵科');
 
-        var isGeneralTroop = generalWords.some(function(w) { return normDesc.indexOf(w) !== -1; }) && normDesc.indexOf('兵士を除く') === -1;
-        var isSpecificTroop = troopWords.some(function(w) { return normDesc.indexOf(w) !== -1; });
+        var isGeneralTroop = generalWords.some(function(w) { return cleanDesc.indexOf(w) !== -1; }) && cleanDesc.indexOf('兵士を除く') === -1;
+        var isSpecificTroop = troopWords.some(function(w) { return cleanDesc.indexOf(w) !== -1; });
         var isTroopComp = isGeneralTroop || isSpecificTroop;
-        if (isTroopComp && normDesc.indexOf('天兵を除く') !== -1 && targetTroopData.type === '天兵') {
+        if (isTroopComp && cleanDesc.indexOf('天兵を除く') !== -1 && targetTroopData.type === '天兵') {
             isTroopComp = false;
         }
 
         var otherSpecificWords = ['槍兵', '弓兵', '騎兵', '剣兵', '斧兵', '戦斧兵', '双兵', '双剣兵', '錘兵', '大錘兵'];
-        var mentionsAnySpecific = otherSpecificWords.some(function(ow) { return normDesc.indexOf(ow) !== -1; });
-        var hasAllTroopWord = ['全兵士', '全ての兵士', 'すべての兵士', '全軍', '全兵科', '全拠点', '全兵'].some(function(gw) { return normDesc.indexOf(gw) !== -1; });
+        var mentionsAnySpecific = otherSpecificWords.some(function(ow) { return cleanDesc.indexOf(ow) !== -1; });
+        var hasAllTroopWord = ['全兵士', '全ての兵士', 'すべての兵士', '全軍', '全兵科', '全拠点', '全兵'].some(function(gw) { return cleanDesc.indexOf(gw) !== -1; });
         if (mentionsAnySpecific && !isSpecificTroop && !hasAllTroopWord) {
             defSkillCache[cacheKey] = res;
             return res;
         }
 
         var tMult = 0, gMult = 0;
-        var mBoth = normDesc.match(/(?:全兵士|全ての兵士|すべての兵士|兵士|全軍|全兵科|全拠点|全兵|[^\s、。]+兵)[、，・,\/\s]+(?:[^\s、。]+科)?武将.*?防御(?:力)?(?:全て)?[がをのは]?([0-9\.]+)[%％]\s*(?:上昇|増加|増)/);
+        var mSepTr = cleanDesc.match(/(?:全兵士|全ての兵士|すべての兵士|兵士|全軍|全兵科|全拠点|全兵|[^\s、。]+兵)[^\n。]*?防御(?:力)?(?:全て)?[がをのは]?\s*([0-9\.]+)[%％]/);
+        var mSepGen = cleanDesc.match(/(?:所属拠点が同一の武将|全武将|[^\s、。・]*?科武将|武将)[^\n。]*?防御(?:力)?(?:全て)?[がをのは]?\s*([0-9\.]+)[%％]/);
+        var mBoth = cleanDesc.match(/(?:全兵士|全ての兵士|すべての兵士|兵士|全軍|全兵科|全拠点|全兵|[^\s、。]+兵)[、，・,\/\s]+(?:[^\s、。]+科)?武将.*?防御(?:力)?(?:全て)?[がをのは]?\s*([0-9\.]+)[%％]\s*(?:上昇|増加|増)/);
+
         if (mBoth && isTroopComp) {
             tMult = floatVal(mBoth[1]);
             gMult = tMult;
         } else {
-            var mGenOnly = normDesc.match(/(?:所属拠点が同一の武将|全武将|[^\s、。・]*?科武将|武将).*?防御(?:力)?(?:全て)?[がをのは]?([0-9\.]+)[%％]\s*(?:上昇|増加|増)/);
-            if (mGenOnly && !isTroopComp) {
-                gMult = floatVal(mGenOnly[1]);
-            } else if (isTroopComp) {
-                var mTr = normDesc.match(/防御(?:力)?(?:全て)?[がをのは]?([0-9\.]+)[%％]\s*(?:上昇|増加|増)/);
+            if (isTroopComp && mSepTr) {
+                tMult = floatVal(mSepTr[1]);
+            }
+            if (mSepGen) {
+                gMult = floatVal(mSepGen[1]);
+            }
+            if (tMult <= 0 && gMult <= 0 && isTroopComp) {
+                var mTr = cleanDesc.match(/防御(?:力)?(?:全て)?[がをのは]?\s*([0-9\.]+)[%％]\s*(?:上昇|増加|増)/);
                 if (mTr) {
                     tMult = floatVal(mTr[1]);
-                    if (normDesc.indexOf('武将') !== -1) gMult = tMult;
+                    if (cleanDesc.indexOf('武将') !== -1) gMult = tMult;
                 }
             }
         }
 
-        var mExtra = normDesc.match(/更に(?:(?:攻撃(?:力)?[と・、,\/])?防御(?:力)?(?:[と・、,\/](?:攻撃(?:力)?|移動速度|移速))*\s*[がをのは]?)?\s*([0-9\.]+)[%％]/);
+        if (tMult > 0 && gMult > 0) {
+            gMult = Math.max(tMult, gMult);
+        }
+
+        var mExtra = cleanDesc.match(/更に(?:(?:攻撃(?:力)?[と・、,\/])?防御(?:力)?(?:[と・、,\/](?:攻撃(?:力)?|移動速度|移速))*\s*[がをのは]?)?\s*([0-9\.]+)[%％]/);
         if (mExtra) {
             var extraV = floatVal(mExtra[1]);
             var okWeather = true;
-            if ((normDesc.indexOf('晴天候') !== -1 || normDesc.indexOf('晴天') !== -1) && weatherObj !== 'SUN') okWeather = false;
-            if ((normDesc.indexOf('曇') !== -1 || normDesc.indexOf('雨') !== -1 || normDesc.indexOf('雪') !== -1 || normDesc.indexOf('荒天') !== -1 || normDesc.indexOf('陰天') !== -1 || normDesc.indexOf('悪天候') !== -1) && ['CLOUD', 'RAIN', 'SNOW'].indexOf(weatherObj) === -1) okWeather = false;
+            if ((cleanDesc.indexOf('晴天候') !== -1 || cleanDesc.indexOf('晴天') !== -1) && weatherObj !== 'SUN') okWeather = false;
+            if ((cleanDesc.indexOf('曇') !== -1 || cleanDesc.indexOf('雨') !== -1 || cleanDesc.indexOf('雪') !== -1 || cleanDesc.indexOf('荒天') !== -1 || cleanDesc.indexOf('陰天') !== -1 || cleanDesc.indexOf('悪天候') !== -1) && ['CLOUD', 'RAIN', 'SNOW'].indexOf(weatherObj) === -1) okWeather = false;
             if (okWeather) {
                 if (tDefCondition(tMult)) tMult += extraV;
                 if (tDefCondition(gMult)) gMult += extraV;
@@ -948,7 +966,13 @@ window.DefEngine = (function() {
         return v > 0;
     }
 
-    function buildDefGeneralAdjutantCand(gCard, targetTroopData, weatherObj, isExactDefendedBaseSlot, isGuardMaster, targetMasterCost) {
+    // =========================================================================
+    // 一般武将を副将にセットした時の第1スキル評価
+    // 1. 内政官枠主将(masterRole === 'active')には、パッシブだけでなく手動防御内政スキル（聖壁・守令等）も同時発動可能として採用
+    // 2. 副将時は覚醒無効（覚:）のため、覚醒対象スキルなら覚醒倍率（3〜4倍）で割り戻す
+    // 3. 一般副将自身のスキル効果（自身のコスト基準値）にレアリティ別発動倍率（SL80%/L70%/UR60%/SR50%/R40%）を適用
+    // =========================================================================
+    function buildDefGeneralAdjutantCand(gCard, masterRole, targetTroopData, weatherObj, isExactDefendedBaseSlot) {
         if (!gCard || SharedDB.isHaBusho(gCard) || SharedDB.isMirrorCard(gCard.name)) return null;
         var skills = gCard.skills || [];
         if (skills.length === 0 || !skills[0]) return null;
@@ -960,25 +984,36 @@ window.DefEngine = (function() {
 
         var adjRatio = getGeneralAdjutantRarityRatio(gCard.rarity);
         var p0 = parseDefSkill(s0, targetTroopData, weatherObj);
-        if (!p0.isDefSkill || !p0.isPassive || p0.tMult <= 0) return null;
-        if (isGuardMaster && !p0.isGuardDeck) return null;
+        if (!p0.isDefSkill || p0.tMult <= 0) return null;
+
+        if (masterRole === 'active') {
+            // 内政官枠の主将には、パッシブスキルまたは手動防御内政スキル（防:/変:）が有効
+            if (!p0.isPassive && !p0.isManualNaisei) return null;
+            if (!p0.isPassive && (sName.indexOf('攻防:') === 0 || sName.indexOf('副攻防:') === 0)) return null;
+        } else if (masterRole === 'guard') {
+            if (!p0.isPassive || !p0.isGuardDeck) return null;
+        } else {
+            if (!p0.isPassive) return null;
+        }
 
         if (!isExactDefendedBaseSlot && p0.mustBeSameBase) return null;
 
         var rawTVal = SharedDB.safeNum(p0.tMult, 0);
         var rawGVal = SharedDB.safeNum(p0.gMult, 0);
 
+        // 副将時は覚醒無効のため、第1スキルが覚醒対象なら覚醒倍率（3〜4倍）で割って素の値に戻す
         var awakeInfo = SharedDB.getAwakeningInfo(gCard);
         if (awakeInfo.hasAwakening && awakeInfo.isFirstSkillTarget && awakeInfo.multiplier > 1.0) {
             rawTVal = rawTVal / awakeInfo.multiplier;
             rawGVal = rawGVal / awakeInfo.multiplier;
         }
 
-        var costRatio = SharedDB.calcCostAdjustedRatio(s0, SharedDB.safeNum(gCard.cost, 4.5), SharedDB.safeNum(targetMasterCost, 4.5));
-        var tVal = rawTVal * adjRatio * costRatio;
-        var gVal = rawGVal * adjRatio * costRatio;
+        // 一般副将自身のスキルは副将自身のコスト値（説明文記載値）× レアリティ発動倍率
+        var tVal = rawTVal * adjRatio;
+        var gVal = rawGVal * adjRatio;
         if (tVal <= 0) return null;
 
+        var st = SharedDB.getAdjutantStatusEffect(gCard, null);
         var cleanSName = sName.replace(/^(?:攻防|攻|防|変|副攻|副防|副変):/, '').replace(/LV[0-9]+$/i, '');
         var pctTag = Math.round(adjRatio * 100) + '%';
         var badge = '[副' + pctTag + ']' + cleanSName + ' 防+' + SharedDB.formatBuffNum(tVal) + '%';
@@ -987,9 +1022,17 @@ window.DefEngine = (function() {
             card: gCard,
             uniqueId: gCard.uniqueId,
             cardNo: getNormalizedBushoNo(gCard) || gCard.cardNo,
+            name: gCard.name || '副将',
+            imageSrc: gCard.imageSrc || '',
+            rarity: String(gCard.rarity || 'R').toUpperCase(),
+            cost: SharedDB.safeNum(gCard.cost, 0),
+            baseDefense: SharedDB.safeNum(gCard.baseDefense !== undefined ? gCard.baseDefense : gCard.defense, 0),
+            baseDefenseDetails: gCard.baseDefenseDetails || gCard.defenseDetails || null,
+            defBonus: SharedDB.safeNum(st && st.defBonus, 0),
             genTMult: tVal,
             genGMult: gVal,
             label: badge,
+            isGeneralSkill: true,
             genStats: { defT: tVal, defG: gVal }
         };
     }
@@ -1122,21 +1165,23 @@ window.DefEngine = (function() {
 
         if (!p0.isPassive && p0.tMult > 0) {
             var totalActiveAll = p0.tMult;
+            var totalActiveGenAll = Math.max(p0.tMult, p0.gMult);
             for (var sIdx = 1; sIdx < skills.length; sIdx++) {
                 var sk2 = skills[sIdx];
                 if (!sk2 || typeof sk2 !== 'object') continue;
                 var sn2 = String(sk2.name || '').trim();
                 if (sn2.indexOf('覚:') === 0 || sn2.indexOf('副覚:') === 0 || sn2.indexOf('覚醒') !== -1 || isDuelSkill(sk2)) continue;
                 var p2 = parseDefSkill(sk2, targetTroopData, weatherObj);
-                if (!p2.isPassive && !p2.isGuardDeck && p2.tMult > 0) {
+                if (!p2.isPassive && !p2.isGuardDeck && (p2.tMult > 0 || p2.gMult > 0)) {
                     if (isHa) {
                         totalActiveAll += p2.tMult;
+                        totalActiveGenAll += Math.max(p2.tMult, p2.gMult);
                     }
                 }
             }
             if (isHa && totalActiveAll > activeTMult) {
                 activeTMult = totalActiveAll;
-                gMultTotal = Math.max(gMultTotal, totalActiveAll);
+                activeGMult = Math.max(activeGMult, totalActiveGenAll);
             }
         }
 
@@ -1149,7 +1194,7 @@ window.DefEngine = (function() {
         var perCountryTotal = passivePerCountry + activePerCountry;
         var dmgReduceTotal = passiveDmgReduce + activeDmgReduce;
 
-        if (tMultTotal <= 0 && perCountryTotal <= 0 && dmgReduceTotal <= 0) return empty;
+        if (tMultTotal <= 0 && gMultTotal <= 0 && perCountryTotal <= 0 && dmgReduceTotal <= 0) return empty;
 
         return {
             tMult: tMultTotal,
@@ -1271,9 +1316,10 @@ window.DefEngine = (function() {
         return bestPicked;
     }
 
-    function compute8TroopBreakdown(troop8Info, finalTroopMult, finalGenMult, defenderBaseDefSum, elevationMult, buff10Mult) {
+    function compute8TroopBreakdown(troop8Info, finalTroopMult, finalGenMult, defenderBaseDefSum, elevationMult, buff10Mult, defenderBaseDef7Map) {
         var troopMultFactor = (1 + SharedDB.safeNum(finalTroopMult, 0) / 100) * SharedDB.safeNum(elevationMult, 1.0) * SharedDB.safeNum(buff10Mult, 1.0);
-        var genDef = Math.floor(SharedDB.safeNum(defenderBaseDefSum, 0) * (1 + SharedDB.safeNum(finalGenMult, 0) / 100) * SharedDB.safeNum(elevationMult, 1.0) * SharedDB.safeNum(buff10Mult, 1.0));
+        var genMultFactor = (1 + SharedDB.safeNum(finalGenMult, 0) / 100) * SharedDB.safeNum(elevationMult, 1.0) * SharedDB.safeNum(buff10Mult, 1.0);
+        var genDef = Math.floor(SharedDB.safeNum(defenderBaseDefSum, 0) * genMultFactor);
 
         var totalTroopDef = 0;
         var breakdown = [];
@@ -1302,12 +1348,17 @@ window.DefEngine = (function() {
                 var colBase = SharedDB.safeNum(trItem.defs && trItem.defs[col], 0);
                 colTroopSum += Math.floor(colBase * trItem.count * troopMultFactor);
             }
-            var colTotal = colTroopSum + genDef;
+            var colGenBase = (defenderBaseDef7Map && defenderBaseDef7Map[col] !== undefined)
+                ? SharedDB.safeNum(defenderBaseDef7Map[col], 0)
+                : SharedDB.safeNum(defenderBaseDefSum, 0);
+            var colGenDef = Math.floor(colGenBase * genMultFactor);
+            var colTotal = colTroopSum + colGenDef;
             def7Map[col] = colTotal;
             def7List.push({
                 key: col,
                 label: col + '防御力',
                 troopDefense: colTroopSum,
+                genDefense: colGenDef,
                 totalDefense: colTotal
             });
         }
@@ -1343,7 +1394,15 @@ window.DefEngine = (function() {
         var finalTroopMult = currentDefSetup.pureTroopMult + goBuff;
         var finalGenMult = currentDefSetup.pureGenMult + goBuff;
 
-        var b8 = compute8TroopBreakdown(troop8Info, finalTroopMult, finalGenMult, currentDefSetup.totalDefenderBaseDef, elevationMult, buff10Mult);
+        var b8 = compute8TroopBreakdown(
+            troop8Info,
+            finalTroopMult,
+            finalGenMult,
+            currentDefSetup.totalDefenderBaseDef,
+            elevationMult,
+            buff10Mult,
+            currentDefSetup.defenderBaseDef7Map
+        );
         var troopDef = b8.totalTroopDef;
         var genDef = b8.genDef;
         var baseTotalDef = Math.floor(troopDef / Math.max(1e-9, elevationMult * buff10Mult)) + Math.floor(currentDefSetup.totalDefenderBaseDef * (1 + finalGenMult / 100));
@@ -1549,12 +1608,15 @@ window.DefEngine = (function() {
                     var dpC = defProbeCache[c.uniqueId];
                     var evC = dpC && dpC.eval;
                     var isGuardRoleC = Boolean(evC && evC.isGuard);
+                    var isActiveNaiseiRoleC = Boolean(evC && evC.hasManualNaisei);
+                    var masterRoleC = isActiveNaiseiRoleC ? 'active' : (isGuardRoleC ? 'guard' : 'passive');
                     var firstTValC = SharedDB.safeNum(evC && evC.firstTMult, 0);
                     var cOrigCost = SharedDB.safeNum(c.originalCost !== undefined ? c.originalCost : c.cost, 4.5);
                     var cCurCost = SharedDB.safeNum(effectiveCostMap[c.uniqueId] !== undefined ? effectiveCostMap[c.uniqueId] : c.cost, cOrigCost);
                     var maxFkC = SharedDB.safeNum(c.maxFukushoCost, cCurCost);
                     var usedExCost = 0;
                     var placedEx = [];
+                    var bestWC = (dpC && dpC.bestWeather) || 'SUN';
 
                     c.fukusho.forEach(function(rawFk) {
                         if (!isAdjutantRarityAllowed(c, rawFk)) return;
@@ -1570,7 +1632,7 @@ window.DefEngine = (function() {
                             var rate = resolveAdjutantCopyRate(c, rawFk, inf);
                             preExistingAdjTMap[String(c.uniqueId)] += firstTValC * (rate / 100);
                         } else {
-                            var gCand = buildDefGeneralAdjutantCand(rawFk, targetTroopData, 'SUN', true, isGuardRoleC, cOrigCost);
+                            var gCand = buildDefGeneralAdjutantCand(rawFk, masterRoleC, targetTroopData, bestWC, true);
                             if (gCand) {
                                 preExistingAdjTMap[String(c.uniqueId)] += SharedDB.safeNum(gCand.genTMult, 0);
                             }
@@ -1623,7 +1685,7 @@ window.DefEngine = (function() {
                 if (usedTeisenCardIds.has(String(c.uniqueId))) continue;
                 var bestEv = defProbeCache[c.uniqueId] || getBestWeatherForCardDef(c, targetTroopData, true);
                 var ev = bestEv.eval;
-                if (!ev || (ev.tMult <= 0 && ev.perSameCountryMult <= 0 && ev.dmgReduce <= 0)) continue;
+                if (!ev || (ev.tMult <= 0 && ev.gMult <= 0 && ev.perSameCountryMult <= 0 && ev.dmgReduce <= 0)) continue;
 
                 var effCost = effectiveCostMap[c.uniqueId];
                 var pT = SharedDB.safeNum(ev.passiveTMult !== undefined ? ev.passiveTMult : (ev.isPassive ? ev.tMult : 0), 0);
@@ -1862,9 +1924,7 @@ window.DefEngine = (function() {
             pickedHPassives.sort(function(a, b) { return b.tMult - a.tMult; });
             pickedKPassives.sort(function(a, b) { return b.tMult - a.tMult; });
 
-// =====================================================================
-            // 本拠⇔拠点のコスト端数スワップ＆空き枠再充填（例: 24.5/29.5 → 25.0/29.0 にして1C武将を追加）
-            // =====================================================================
+            // 本拠⇔拠点のコスト端数スワップ＆空き枠再充填
             (function optimizeCrossDeckSwapsAndRefill() {
                 var calcDeckCost = function(manuals, passives) {
                     return manuals.reduce(function(s, x) { return s + x.effectiveCost; }, 0) +
@@ -1877,7 +1937,6 @@ window.DefEngine = (function() {
                     var remH = honkyoLimit - curHCost;
                     var remK = kyotenLimit - curKCost;
 
-                    // 現状の空きコストで入れられるパッシブのベースライン獲得値
                     var hPoolBase = isHonkyoDef ? frontBoundPool.concat(frontGlobalPool) : frontGlobalPool;
                     var kPoolBase = isHonkyoDef ? frontGlobalPool : frontBoundPool.concat(frontGlobalPool);
                     var baseAddH = remH >= 0.5 - 1e-6 ? solveDeckKnapsackWithNaiseiLimits(remH, 0, 0, dedupByCardNo(filterPassiveOnly(hPoolBase), usedNos)) : [];
@@ -1903,7 +1962,6 @@ window.DefEngine = (function() {
                                 var newRemH = honkyoLimit - newHCost;
                                 var newRemK = kyotenLimit - newKCost;
 
-                                // 空きが大きい方から未配置パッシブを仮充填して増加分を評価
                                 var simUsed = new Set(usedNos);
                                 var addH = [], addK = [];
                                 if (newRemH >= newRemK) {
@@ -2013,16 +2071,18 @@ window.DefEngine = (function() {
                 it.perSameCountryMult = reEv.activePerCountryMult;
                 it.reqCountry = reEv.reqCountry;
                 it.dmgReduce = reEv.activeDmgReduce;
+                it.masterRole = 'active';
+                it.slotWeather = curW;
                 it.isExactDefendedBaseSlot = isHonkyoDef ? (sId === 'h0') : (sId === 'k0');
                 it.isGuardMaster = false;
                 allActiveItems.push(it);
             });
 
-            pickedNanbanTaishu.forEach(function(x) { x.isExactDefendedBaseSlot = true; x.isGuardMaster = false; });
-            pickedHPassives.forEach(function(x) { x.isExactDefendedBaseSlot = isHonkyoDef; x.isGuardMaster = false; });
-            pickedKPassives.forEach(function(x) { x.isExactDefendedBaseSlot = !isHonkyoDef; x.isGuardMaster = false; });
-            pickedHGuards.forEach(function(x) { x.isExactDefendedBaseSlot = isHonkyoDef; x.isGuardMaster = true; });
-            pickedKGuards.forEach(function(x) { x.isExactDefendedBaseSlot = !isHonkyoDef; x.isGuardMaster = true; });
+            pickedNanbanTaishu.forEach(function(x) { x.masterRole = 'passive'; x.slotWeather = 'SUN'; x.isExactDefendedBaseSlot = true; x.isGuardMaster = false; });
+            pickedHPassives.forEach(function(x) { x.masterRole = 'passive'; x.slotWeather = 'SUN'; x.isExactDefendedBaseSlot = isHonkyoDef; x.isGuardMaster = false; });
+            pickedKPassives.forEach(function(x) { x.masterRole = 'passive'; x.slotWeather = 'SUN'; x.isExactDefendedBaseSlot = !isHonkyoDef; x.isGuardMaster = false; });
+            pickedHGuards.forEach(function(x) { x.masterRole = 'guard'; x.slotWeather = 'SUN'; x.isExactDefendedBaseSlot = isHonkyoDef; x.isGuardMaster = true; });
+            pickedKGuards.forEach(function(x) { x.masterRole = 'guard'; x.slotWeather = 'SUN'; x.isExactDefendedBaseSlot = !isHonkyoDef; x.isGuardMaster = true; });
 
             var allSelectedItems = pickedNanbanTaishu.concat(allActiveItems, pickedHPassives, pickedKPassives, pickedHGuards, pickedKGuards);
 
@@ -2046,11 +2106,14 @@ window.DefEngine = (function() {
             allSelectedItems.forEach(function(it) {
                 if (it.card && SharedDB.safeNum(it.card.maxFukushoCost, 0) > 0) {
                     var rWeight = (SharedDB.RARITY_ORDER[String(it.card.rarity || 'SL').toUpperCase()] || 1) * 10000000;
+                    var roleWeight = (it.masterRole === 'active' && it.isExactDefendedBaseSlot) ? 5000000 : 0;
                     var itOrigC = SharedDB.safeNum(it.card.originalCost !== undefined ? it.card.originalCost : it.card.cost, 4.5);
                     var itCurC = SharedDB.safeNum(effectiveCostMap[it.card.uniqueId] !== undefined ? effectiveCostMap[it.card.uniqueId] : it.card.cost, itOrigC);
                     var copyUnit = getMasterCopyUnitValue(it.card, it);
                     masterList.push({
                         card: it.card,
+                        role: it.masterRole || (it.isGuardMaster ? 'guard' : 'passive'),
+                        slotWeather: it.slotWeather || 'SUN',
                         currentMasterCost: itCurC,
                         targetMasterCost: itOrigC,
                         isExactDefendedBaseSlot: Boolean(it.isExactDefendedBaseSlot),
@@ -2058,7 +2121,7 @@ window.DefEngine = (function() {
                         maxCost: SharedDB.safeNum(it.card.maxFukushoCost, 4.5),
                         baseCopyTVal: copyUnit,
                         baseCopyGVal: SharedDB.safeNum(it.firstGMult, 0),
-                        priority: rWeight + SharedDB.safeNum(it.rawTMult, 0) * 1000 + SharedDB.safeNum(it.firstGMult, 0) * 10
+                        priority: rWeight + roleWeight + SharedDB.safeNum(it.rawTMult, 0) * 1000 + SharedDB.safeNum(it.firstGMult, 0) * 10
                     });
                 }
             });
@@ -2107,7 +2170,7 @@ window.DefEngine = (function() {
                             adjutantAddedTroopBuffMap[mKey] += addT;
                             adjutantAddedGenBuffMap[mKey] += addG;
                         } else {
-                            var gCandEx = buildDefGeneralAdjutantCand(rawFk, targetTroopData, 'SUN', master.isExactDefendedBaseSlot, master.isGuardMaster, master.targetMasterCost);
+                            var gCandEx = buildDefGeneralAdjutantCand(rawFk, master.role, targetTroopData, master.slotWeather || 'SUN', master.isExactDefendedBaseSlot);
                             if (gCandEx) {
                                 existing.push(Object.assign({}, rawFk, { cardNo: fkNo || String(rawFk.cardNo || ''), label: gCandEx.label }));
                                 additionalAdjutantTroopBuff += gCandEx.genTMult;
@@ -2174,6 +2237,7 @@ window.DefEngine = (function() {
                                     rarity: tCard.rarity || 'SL',
                                     cost: tCost,
                                     baseDefense: SharedDB.safeNum(tCard.baseDefense, 0),
+                                    baseDefenseDetails: tCard.baseDefenseDetails || tCard.defenseDetails || null,
                                     label: (tSt.isGo ? '[護]' : tSt.isBu ? '[武]' : '') + '帝仙鏡 ' + tRate + '% [主将C1化]',
                                     copyRate: tRate,
                                     uniqueId: tWrapper.uniqueId,
@@ -2204,7 +2268,7 @@ window.DefEngine = (function() {
                         var gcNo = getNormalizedBushoNo(gc);
                         if (!isAdjutantRarityAllowed(mCard, gc)) continue;
                         if ((gcId && usedMirrorIds.has(gcId)) || (gcNo && usedMirrorNos.has(gcNo))) continue;
-                        var gCand = buildDefGeneralAdjutantCand(gc, targetTroopData, 'SUN', master.isExactDefendedBaseSlot, master.isGuardMaster, master.targetMasterCost);
+                        var gCand = buildDefGeneralAdjutantCand(gc, master.role, targetTroopData, master.slotWeather || 'SUN', master.isExactDefendedBaseSlot);
                         if (gCand) validGenCands.push(gCand);
                     }
 
@@ -2287,6 +2351,38 @@ window.DefEngine = (function() {
                 return s + SharedDB.safeNum(it.card.baseDefense !== undefined ? it.card.baseDefense : it.card.defense, 1000);
             }, 0) + totalDefenderAdjDefBonus;
 
+            var defenderBaseDef7Map = Object.create(null);
+            DEF_COLUMNS.forEach(function(col) {
+                var colSum = 0;
+                targetDeckItems.forEach(function(it) {
+                    var c = it && it.card;
+                    if (!c) return;
+                    var det = c.baseDefenseDetails || c.defenseDetails;
+                    var val = (det && det[col] !== undefined)
+                        ? SharedDB.safeNum(det[col], 0)
+                        : SharedDB.safeNum(c.baseDefense !== undefined ? c.baseDefense : c.defense, 1000);
+                    colSum += val;
+
+                    var adjs = assignedAdjutantsMap ? assignedAdjutantsMap[String(c.uniqueId)] : (Array.isArray(c.fukusho) ? c.fukusho : []);
+                    if (Array.isArray(adjs)) {
+                        adjs.forEach(function(fk) {
+                            if (!fk) return;
+                            var fkCard = fk.card || fk;
+                            var fkDet = fkCard.baseDefenseDetails || fkCard.defenseDetails;
+                            var fkColVal = (fkDet && fkDet[col] !== undefined)
+                                ? SharedDB.safeNum(fkDet[col], 0)
+                                : SharedDB.safeNum(fkCard.baseDefense !== undefined ? fkCard.baseDefense : fkCard.defense, 0);
+                            if (fkColVal > 0) {
+                                var stFk = SharedDB.getAdjutantStatusEffect(fkCard, fk.info || getMirrorInfoWithTeiren(fk));
+                                var rateFk = SharedDB.safeNum(stFk && stFk.buStatRate, 60) / 100;
+                                colSum += Math.floor(fkColVal * rateFk);
+                            }
+                        });
+                    }
+                });
+                defenderBaseDef7Map[col] = colSum;
+            });
+
             var elGo = document.getElementById('optDefGoBuff');
             var currentGo = isDefGoEnabled ? SharedDB.safeNum(elGo && elGo.value, defGoBuffValue) : 0;
             var finalTroopMult = pureTroopMult + currentGo;
@@ -2295,7 +2391,15 @@ window.DefEngine = (function() {
             var elevationMult = getElevationMultiplier();
             var buff10Mult = isDefBuff10 ? 1.1 : 1.0;
 
-            var b8 = compute8TroopBreakdown(troop8Info, finalTroopMult, finalGenMult, defenderBaseDefSum, elevationMult, buff10Mult);
+            var b8 = compute8TroopBreakdown(
+                troop8Info,
+                finalTroopMult,
+                finalGenMult,
+                defenderBaseDefSum,
+                elevationMult,
+                buff10Mult,
+                defenderBaseDef7Map
+            );
             var troopDefense = b8.totalTroopDef;
             var genDefense = b8.genDef;
             var baseTotalDefense = Math.floor(troopDefense / Math.max(1e-9, elevationMult * buff10Mult)) + Math.floor(defenderBaseDefSum * (1 + finalGenMult / 100));
@@ -2340,6 +2444,7 @@ window.DefEngine = (function() {
                 adjutantAddedGenBuffMap: adjutantAddedGenBuffMap,
                 effectiveCostMap: effectiveCostMap,
                 totalDefenderBaseDef: defenderBaseDefSum,
+                defenderBaseDef7Map: defenderBaseDef7Map,
                 pureTroopMult: pureTroopMult,
                 pureGenMult: pureGenMult,
                 finalTroopMult: finalTroopMult,
@@ -2359,7 +2464,7 @@ window.DefEngine = (function() {
             render(setup);
             var modeTag = isNanbanMode ? ("南蛮モード・太守" + pickedNanbanTaishu.length + "枠 / パッシブ合計+" + SharedDB.formatBuffNum(nanbanPassiveTotal) + "% / 節約" + nanbanSavedCost.toFixed(1) + "C") : "通常防衛モード";
             var elevTag = defElevation === 'HIGHLAND' ? '高地×1.2' : '通常×1.0';
-            AppCards.setStatusLog("兵士防御最適化完了 (Ver. 2.10m / " + elevTag + " / " + modeTag + "): トータル防御力 " + finalTotalDefense.toLocaleString());
+            AppCards.setStatusLog("兵士防御最適化完了 (Ver. 2.13k / " + elevTag + " / " + modeTag + "): トータル防御力 " + finalTotalDefense.toLocaleString());
         } catch (err) {
             console.error("DefEngine.run Error:", err);
             AppCards.setStatusLog("兵士防御計算エラー: " + err.message, true);
@@ -2581,7 +2686,7 @@ window.DefEngine = (function() {
                     <div class="lg:col-span-6 flex flex-col justify-between">
                         <div>
                             <div class="flex flex-wrap items-center gap-1.5 mb-2">
-                                <span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">兵士防御計算結果 (Ver. 2.10m)</span>
+                                <span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">兵士防御計算結果 (Ver. 2.13k)</span>
                                 <span class="bg-gray-800 border border-gray-600 text-amber-300 text-[10px] font-bold px-2 py-0.5 rounded">有効内政枠: 本拠${setup.maxHonkyoNaisei} + 拠点${setup.maxKyotenNaisei}</span>
                                 ${extraBadges}
                                 <h3 class="text-lg font-bold text-white ml-1">【防衛拠点: <span class="${baseColor}">${baseLabel}</span>】</h3>
@@ -2611,7 +2716,7 @@ window.DefEngine = (function() {
                         <div class="flex items-center justify-between border-b border-gray-700 pb-2 mb-2">
                             <div class="flex items-center space-x-2 text-xs font-bold text-white">
                                 <i class="fa-solid fa-shield-halved text-sky-400"></i>
-                                <span>兵士 防御（7兵科別）</span>
+                                <span>兵士 防御（7兵科別・将防込）</span>
                             </div>
                             <span class="text-[10px] text-sky-300 font-mono">${setup.elevation === 'HIGHLAND' ? '高地 ×1.2 反映済み' : '攻撃兵科ごとの防御力'}</span>
                         </div>
