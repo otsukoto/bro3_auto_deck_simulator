@@ -3,13 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ブラウザ三国志 統合デッキシミュレータ Ver. 2.13 (単騎 ＆ 引率 ＆ 兵士防御 ＆ 北伐)</title>
+    <title>ブラウザ三国志 統合デッキシミュレータ Ver. 2.14 (単騎 ＆ 引率 ＆ 兵士防御 ＆ 武将防御 ＆ 北伐)</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
         tailwind.config = { darkMode: 'class', theme: { extend: { colors: { sangoku: { gold: '#dfb248', dark: '#121318', cardBg: '#1c1e26', cardBorder: '#2e3240', sl: '#9333ea', l: '#fbbf24', ur: '#3b82f6', sr: '#f97316', r: '#ef4444', uc: '#06b6d4', c: '#eab308' } } } } }
     </script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet">
     <style>
         body { font-family: 'Noto Sans JP', sans-serif; background-color: #0d0e12; color: #e2e8f0; }
         ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -48,51 +48,61 @@
 
     <!-- 共通ヘッダー -->
     <header class="bg-sangoku-dark border-b border-sangoku-cardBorder sticky top-0 z-50 shadow-lg">
-        <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap justify-between items-center gap-3">
+        <div class="max-w-7xl mx-auto px-4 py-2.5 flex flex-wrap justify-between items-center gap-3">
             <div class="flex items-center space-x-3">
-                <div class="w-10 h-10 rounded-lg bg-gradient-to-br from-amber-500 via-red-600 to-purple-700 flex items-center justify-center text-white shadow-md">
-                    <i class="fa-solid fa-dragon text-xl"></i>
+                <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-amber-500 via-red-600 to-purple-700 flex items-center justify-center text-white shadow-md">
+                    <i class="fa-solid fa-dragon text-lg"></i>
                 </div>
                 <div>
                     <div class="flex items-center space-x-2">
-                        <h1 class="text-xl font-bold tracking-wide text-sangoku-gold">ブラウザ三国志</h1>
-                        <span class="text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 px-1.5 py-0.5 rounded">Ver. 2.13</span>
+                        <h1 class="text-lg font-bold tracking-wide text-sangoku-gold">ブラウザ三国志</h1>
+                        <span class="text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 px-1.5 py-0.5 rounded">Ver. 2.14</span>
                     </div>
-                    <p class="text-xs text-gray-400">統合デッキ最適化シミュレータ (単騎 ＆ 引率 ＆ 兵士防御 ＆ 北伐)</p>
+                    <p class="text-[11px] text-gray-400">統合デッキ最適化シミュレータ</p>
                 </div>
             </div>
 
             <!-- 画像通信保護・ローカルキャッシュコントロール -->
-            <div class="flex flex-wrap items-center gap-2 bg-black/50 border border-gray-800 px-2.5 py-1.5 rounded-xl">
+            <div class="flex flex-wrap items-center gap-2 bg-black/50 border border-gray-800 px-2.5 py-1 rounded-xl">
                 <div class="flex items-center space-x-1 bg-gray-900 p-0.5 rounded-lg border border-gray-700">
-                    <button type="button" id="btnImgModeAuto" onclick="SharedUI.setImgLoadMode('AUTO')" class="px-2.5 py-1 text-[11px] font-bold rounded-md bg-emerald-600 text-white shadow cursor-pointer transition" title="まずimg/フォルダを探し、無い画像だけ2並列・0.35秒間隔でゆっくり取得します">
+                    <button type="button" id="btnImgModeAuto" onclick="SharedUI.setImgLoadMode('AUTO')" class="px-2 py-1 text-[11px] font-bold rounded-md bg-emerald-600 text-white shadow cursor-pointer transition" title="まずimg/フォルダを探し、無い画像だけ2並列・0.35秒間隔でゆっくり取得します">
                         <i class="fa-solid fa-shield-heart mr-1"></i>img/優先＋低負荷
                     </button>
-                    <button type="button" id="btnImgModeOffline" onclick="SharedUI.setImgLoadMode('OFFLINE')" class="px-2.5 py-1 text-[11px] font-bold rounded-md text-gray-400 hover:text-white cursor-pointer transition" title="サーバーへの画像アクセスを完全に遮断し、img/フォルダ内の画像のみ表示します">
+                    <button type="button" id="btnImgModeOffline" onclick="SharedUI.setImgLoadMode('OFFLINE')" class="px-2 py-1 text-[11px] font-bold rounded-md text-gray-400 hover:text-white cursor-pointer transition" title="サーバーへの画像アクセスを完全に遮断し、img/フォルダ内の画像のみ表示します">
                         <i class="fa-solid fa-lock mr-1"></i>完全オフライン(img/のみ)
                     </button>
                 </div>
                 <span id="imgQueueStatusBadge" class="text-[10px] font-mono text-emerald-400 px-1">img/優先・待機中</span>
-                <button type="button" onclick="SharedUI.downloadSafeImageScript()" class="bg-sky-900/70 hover:bg-sky-800 text-sky-200 border border-sky-500/40 text-[11px] font-bold px-2.5 py-1 rounded-lg transition cursor-pointer flex items-center space-x-1" title="手持ちカードの画像を安全にimg/フォルダへ一括保存するリストを生成します">
+                <button type="button" onclick="SharedUI.downloadSafeImageScript()" class="bg-sky-900/70 hover:bg-sky-800 text-sky-200 border border-sky-500/40 text-[11px] font-bold px-2 py-1 rounded-lg transition cursor-pointer flex items-center space-x-1" title="手持ちカードの画像を安全にimg/フォルダへ一括保存するリストを生成します">
                     <i class="fa-solid fa-download"></i>
                     <span>画像リスト保存(.txt)</span>
                 </button>
             </div>
 
-            <div class="flex items-center space-x-2">
-                <label class="cursor-pointer bg-gradient-to-r from-amber-600 to-red-600 hover:from-amber-500 hover:to-red-500 text-white text-xs font-bold px-4 py-2 rounded-lg shadow-md transition flex items-center space-x-2">
+            <!-- JSON読込・デモデータ・簡易カード情報（飾りなし文字のみ） -->
+            <div class="flex flex-wrap items-center gap-2.5">
+                <div class="text-[11px] font-mono text-gray-400 flex flex-wrap items-center gap-x-2">
+                    <span>所持:<span id="statTotalCards" class="text-gray-200">0</span>枚</span>
+                    <span>/</span>
+                    <span>SL･L･UR:<span id="statHighRarity" class="text-gray-200">0</span></span>
+                    <span>/</span>
+                    <span>最大素攻:<span id="statMaxAttack" class="text-gray-200">0</span></span>
+                    <span>/</span>
+                    <span>平均C:<span id="statAvgCost" class="text-gray-200">0.0</span></span>
+                </div>
+                <label class="cursor-pointer bg-gradient-to-r from-amber-600 to-red-600 hover:from-amber-500 hover:to-red-500 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg shadow-md transition flex items-center space-x-1.5">
                     <i class="fa-solid fa-file-import"></i>
                     <span>JSON読込</span>
                     <input type="file" accept=".json" class="hidden" onchange="if(this.files && this.files.length>0){ AppCards.processFile(this.files[0]); this.value=''; }">
                 </label>
-                <button id="demoDataBtn" class="bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs font-semibold px-3 py-2 rounded-lg border border-gray-700 transition cursor-pointer">
+                <button id="demoDataBtn" class="bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs font-semibold px-3 py-1.5 rounded-lg border border-gray-700 transition cursor-pointer">
                     デモデータ
                 </button>
             </div>
         </div>
     </header>
 
-    <main class="flex-grow max-w-7xl w-full mx-auto px-4 py-6">
+    <main class="flex-grow max-w-7xl w-full mx-auto px-4 py-5">
         <!-- ドロップゾーン -->
         <label id="uploadDropZone" class="block mb-8 p-8 border-2 border-dashed border-amber-500/40 hover:border-amber-500 rounded-2xl bg-sangoku-cardBg/50 text-center transition cursor-pointer relative overflow-hidden group">
             <input type="file" accept=".json" class="hidden" onchange="if(this.files && this.files.length>0){ AppCards.processFile(this.files[0]); this.value=''; }">
@@ -108,51 +118,51 @@
         </label>
 
         <!-- 進行ログバー -->
-        <div id="statusLogBar" class="hidden bg-gray-900 border border-gray-800 p-3 rounded-xl text-xs font-mono text-gray-300 flex items-center justify-between mb-4">
+        <div id="statusLogBar" class="hidden bg-gray-900 border border-gray-800 px-3 py-2 rounded-xl text-xs font-mono text-gray-300 flex items-center justify-between mb-4">
             <div class="flex items-center space-x-2">
-                <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                <span class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
                 <span id="statusLogText">待機中...</span>
             </div>
             <div id="errorAlertBox" class="hidden text-red-400 font-bold bg-red-950/80 px-2.5 py-1 rounded border border-red-500/50"></div>
         </div>
 
-        <div id="appContent" class="hidden space-y-6">
-            <!-- 共通スタッツ表示 -->
-            <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div class="bg-sangoku-cardBg border border-sangoku-cardBorder p-4 rounded-xl shadow-md flex items-center space-x-4">
-                    <div class="w-12 h-12 rounded-lg bg-amber-500/10 text-sangoku-gold flex items-center justify-center text-xl"><i class="fa-solid fa-cards-blank"></i></div>
-                    <div><div class="text-xs text-gray-400 font-semibold">所持カード数</div><div id="statTotalCards" class="text-2xl font-bold text-white">0</div></div>
-                </div>
-                <div class="bg-sangoku-cardBg border border-sangoku-cardBorder p-4 rounded-xl shadow-md flex items-center space-x-4">
-                    <div class="w-12 h-12 rounded-lg bg-red-500/10 text-red-400 flex items-center justify-center text-xl"><i class="fa-solid fa-gem"></i></div>
-                    <div><div class="text-xs text-gray-400 font-semibold">最高レア (SL/L/UR)</div><div id="statHighRarity" class="text-2xl font-bold text-white">0</div></div>
-                </div>
-                <div class="bg-sangoku-cardBg border border-sangoku-cardBorder p-4 rounded-xl shadow-md flex items-center space-x-4">
-                    <div class="w-12 h-12 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center text-xl"><i class="fa-solid fa-bolt"></i></div>
-                    <div><div class="text-xs text-gray-400 font-semibold">最大素攻</div><div id="statMaxAttack" class="text-2xl font-bold text-white">0</div></div>
-                </div>
-                <div class="bg-sangoku-cardBg border border-sangoku-cardBorder p-4 rounded-xl shadow-md flex items-center space-x-4">
-                    <div class="w-12 h-12 rounded-lg bg-purple-500/10 text-purple-400 flex items-center justify-center text-xl"><i class="fa-solid fa-coins"></i></div>
-                    <div><div class="text-xs text-gray-400 font-semibold">平均コスト</div><div id="statAvgCost" class="text-2xl font-bold text-white">0.0</div></div>
-                </div>
-            </div>
+        <div id="appContent" class="hidden space-y-5">
+            <!-- 6つのメインモード切替ボタン（大きく見やすい大型パネル） -->
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <button type="button" class="nav-tab active group p-3.5 rounded-2xl border-2 border-red-500 bg-gradient-to-br from-red-950/60 to-sangoku-cardBg text-red-300 shadow-[0_0_15px_rgba(239,68,68,0.25)] transition flex flex-col items-center justify-center text-center cursor-pointer" data-tab="solo">
+                    <i class="fa-solid fa-person-running text-2xl mb-1.5 text-red-400"></i>
+                    <span class="text-sm sm:text-base font-black tracking-wide leading-tight">単騎火力 最適化</span>
+                    <span class="text-[10px] text-gray-400 mt-1">武将単体の最大火力</span>
+                </button>
 
-            <!-- モード切替タブバー -->
-            <div class="flex flex-wrap border-b border-sangoku-cardBorder space-x-2">
-                <button class="nav-tab active px-5 py-3 text-sm font-bold border-b-2 border-red-500 text-red-400 transition flex items-center space-x-2 cursor-pointer" data-tab="solo">
-                    <i class="fa-solid fa-person-running"></i><span>単騎火力 最適化</span>
+                <button type="button" class="nav-tab group p-3.5 rounded-2xl border-2 border-sangoku-cardBorder bg-sangoku-cardBg/80 hover:border-amber-500/60 text-gray-300 hover:text-white transition flex flex-col items-center justify-center text-center cursor-pointer" data-tab="lead">
+                    <i class="fa-solid fa-users-rays text-2xl mb-1.5 text-amber-400"></i>
+                    <span class="text-sm sm:text-base font-black tracking-wide leading-tight">引率火力 最適化</span>
+                    <span class="text-[10px] text-gray-400 mt-1">兵士を率いる最大火力</span>
                 </button>
-                <button class="nav-tab px-5 py-3 text-sm font-bold border-b-2 border-transparent text-gray-400 hover:text-gray-200 transition flex items-center space-x-2 cursor-pointer" data-tab="lead">
-                    <i class="fa-solid fa-users-rays"></i><span>引率火力 最適化</span>
+
+                <button type="button" class="nav-tab group p-3.5 rounded-2xl border-2 border-sangoku-cardBorder bg-sangoku-cardBg/80 hover:border-sky-500/60 text-gray-300 hover:text-white transition flex flex-col items-center justify-center text-center cursor-pointer" data-tab="def">
+                    <i class="fa-solid fa-shield-halved text-2xl mb-1.5 text-sky-400"></i>
+                    <span class="text-sm sm:text-base font-black tracking-wide leading-tight">兵士防御 最適化</span>
+                    <span class="text-[10px] text-gray-400 mt-1">拠点防衛・南蛮太守</span>
                 </button>
-                <button class="nav-tab px-5 py-3 text-sm font-bold border-b-2 border-transparent text-gray-400 hover:text-gray-200 transition flex items-center space-x-2 cursor-pointer" data-tab="def">
-                    <i class="fa-solid fa-shield-halved"></i><span>兵士防御 最適化</span>
+
+                <button type="button" class="nav-tab group p-3.5 rounded-2xl border-2 border-sangoku-cardBorder bg-sangoku-cardBg/80 hover:border-emerald-500/60 text-gray-300 hover:text-white transition flex flex-col items-center justify-center text-center cursor-pointer" data-tab="gendef">
+                    <i class="fa-solid fa-user-shield text-2xl mb-1.5 text-emerald-400"></i>
+                    <span class="text-sm sm:text-base font-black tracking-wide leading-tight">武将防御 最適化</span>
+                    <span class="text-[10px] text-gray-400 mt-1">19×19守勢域・単騎防</span>
                 </button>
-                <button class="nav-tab px-5 py-3 text-sm font-bold border-b-2 border-transparent text-gray-400 hover:text-gray-200 transition flex items-center space-x-2 cursor-pointer" data-tab="hokubatsu">
-                    <i class="fa-solid fa-flag"></i><span>北伐 最適化</span>
+
+                <button type="button" class="nav-tab group p-3.5 rounded-2xl border-2 border-sangoku-cardBorder bg-sangoku-cardBg/80 hover:border-purple-500/60 text-gray-300 hover:text-white transition flex flex-col items-center justify-center text-center cursor-pointer" data-tab="hokubatsu">
+                    <i class="fa-solid fa-flag text-2xl mb-1.5 text-purple-400"></i>
+                    <span class="text-sm sm:text-base font-black tracking-wide leading-tight">北伐 最適化</span>
+                    <span class="text-[10px] text-gray-400 mt-1">斧・錘10万固定遠征</span>
                 </button>
-                <button class="nav-tab px-5 py-3 text-sm font-bold border-b-2 border-transparent text-gray-400 hover:text-gray-200 transition flex items-center space-x-2 cursor-pointer" data-tab="list">
-                    <i class="fa-solid fa-list-ul"></i><span>カード図鑑・検索</span>
+
+                <button type="button" class="nav-tab group p-3.5 rounded-2xl border-2 border-sangoku-cardBorder bg-sangoku-cardBg/80 hover:border-amber-400/60 text-gray-300 hover:text-white transition flex flex-col items-center justify-center text-center cursor-pointer" data-tab="list">
+                    <i class="fa-solid fa-list-ul text-2xl mb-1.5 text-sangoku-gold"></i>
+                    <span class="text-sm sm:text-base font-black tracking-wide leading-tight">カード図鑑・検索</span>
+                    <span class="text-[10px] text-gray-400 mt-1">所持一覧・除外設定</span>
                 </button>
             </div>
 
@@ -539,7 +549,68 @@
                 <div id="defDeckResultArea" class="space-y-6"></div>
             </div>
 
-            <!-- 4. 北伐 最適化タブ -->
+            <!-- 4. 武将防御 最適化タブ -->
+            <div id="tab-gendef" class="tab-content hidden space-y-6">
+                <div class="bg-sangoku-cardBg border border-sangoku-cardBorder p-4 rounded-xl shadow-md space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center space-x-2">
+                            <h2 class="text-base font-bold text-white"><i class="fa-solid fa-user-shield text-emerald-400 mr-1.5"></i>武将防御シミュレーション条件</h2>
+                            <span class="text-xs bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 px-2.5 py-0.5 rounded font-bold">兵なし・19×19守勢域＆拠点防衛</span>
+                        </div>
+                        <button type="button" onclick="GenDefEngine.run(true)" class="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold px-4 py-1.5 rounded-lg shadow transition flex items-center space-x-1.5 cursor-pointer">
+                            <i class="fa-solid fa-calculator"></i><span>武将防御を再計算する</span>
+                        </button>
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                        <div>
+                            <label class="block text-xs text-gray-400 mb-1">防衛拠点</label>
+                            <select id="gendefTargetBase" onchange="GenDefEngine.run(true)" class="w-full bg-gray-900 border border-gray-700 text-white rounded-lg px-2 py-1.5 text-xs font-bold cursor-pointer">
+                                <option value="KYOTEN">拠点＋ 防衛</option>
+                                <option value="HONKYO">本拠・塔 防衛</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs text-gray-400 mb-1">コスト配分</label>
+                            <select id="gendefCostDist" onchange="GenDefEngine.run(true)" class="w-full bg-gray-900 border border-gray-700 text-white rounded-lg px-2 py-1.5 text-xs font-bold cursor-pointer">
+                                <option value="25-30">本拠25 / 拠点30</option>
+                                <option value="30-25">本拠30 / 拠点25</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs text-gray-400 mb-1">内政枠 (本拠 / 拠点)</label>
+                            <div class="flex space-x-1">
+                                <input type="number" id="gendefHonkyoNaiseiSlots" value="2" min="0" max="2" onchange="GenDefEngine.run(true)" class="w-1/2 bg-gray-900 border border-gray-700 text-white rounded-lg px-2 py-1 text-xs font-mono">
+                                <input type="number" id="gendefKyotenNaiseiSlots" value="9" min="0" max="9" onchange="GenDefEngine.run(true)" class="w-1/2 bg-gray-900 border border-gray-700 text-white rounded-lg px-2 py-1 text-xs font-mono">
+                            </div>
+                        </div>
+                        <div>
+                            <div class="flex justify-between text-xs mb-1"><span class="text-gray-300">防御10%UP</span><span id="labelGenDefBuff10Status" class="text-gray-400 font-mono">OFF</span></div>
+                            <div class="grid grid-cols-2 gap-1 bg-gray-900 p-1 rounded-lg border border-gray-800">
+                                <button type="button" id="btnGenDefBuff10Off" onclick="GenDefEngine.setBuff10(false)" class="py-1 text-xs font-bold rounded-lg bg-gray-700 text-white cursor-pointer">OFF</button>
+                                <button type="button" id="btnGenDefBuff10On" onclick="GenDefEngine.setBuff10(true)" class="py-1 text-xs font-bold rounded-lg text-gray-400 cursor-pointer">ON</button>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="flex justify-between text-xs mb-1"><span class="text-gray-300">標高(高地×1.2)</span><span id="labelGenDefElevationStatus" class="text-gray-400 font-mono">通常</span></div>
+                            <div class="grid grid-cols-2 gap-1 bg-gray-900 p-1 rounded-lg border border-gray-800">
+                                <button type="button" id="btnGenDefElevationOff" onclick="GenDefEngine.setElevation('NORMAL')" class="py-1 text-xs font-bold rounded-lg bg-gray-700 text-white cursor-pointer">通常</button>
+                                <button type="button" id="btnGenDefElevationOn" onclick="GenDefEngine.setElevation('HIGHLAND')" class="py-1 text-xs font-bold rounded-lg text-gray-400 cursor-pointer">高地</button>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="flex justify-between text-xs mb-1"><span class="text-gray-300">号令(伍)</span><span id="labelGenDefGoStatus" class="text-cyan-400 font-mono">ON (+3000%)</span></div>
+                            <div class="flex space-x-1">
+                                <button type="button" id="btnGenDefGoOff" onclick="GenDefEngine.setGoEnabled(false)" class="px-2 py-1 text-xs font-bold rounded-lg text-gray-400 bg-gray-900 cursor-pointer">OFF</button>
+                                <button type="button" id="btnGenDefGoOn" onclick="GenDefEngine.setGoEnabled(true)" class="px-2 py-1 text-xs font-bold rounded-lg bg-cyan-600 text-white cursor-pointer">ON</button>
+                                <input type="number" id="optGenDefGoBuff" value="3000" step="500" oninput="GenDefEngine.updateGoBuff(this.value)" class="w-full bg-gray-900 border border-gray-700 text-white rounded-lg px-2 py-1 text-xs font-mono">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div id="gendefDeckResultArea"></div>
+            </div>
+
+            <!-- 5. 北伐 最適化タブ -->
             <div id="tab-hokubatsu" class="tab-content hidden space-y-6">
                 <div class="bg-sangoku-cardBg border border-purple-500/40 p-5 rounded-2xl shadow-md">
                     <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -596,7 +667,7 @@
                 <div id="hokubatsuDeckResultArea" class="space-y-8"></div>
             </div>
 
-            <!-- 5. カード図鑑・検索タブ（60枚ずつのページ分割 ＆ 第1/第2ソート対応） -->
+            <!-- 6. カード図鑑・検索タブ（60枚ずつのページ分割 ＆ 第1/第2ソート対応） -->
             <div id="tab-list" class="tab-content hidden space-y-4">
                 <div class="bg-sangoku-cardBg border border-sangoku-cardBorder p-4 rounded-xl shadow-md space-y-3">
                     <div class="flex flex-wrap items-center gap-3">
@@ -687,15 +758,16 @@
         </div>
     </main>
 
-    <!-- 8つの独立モジュールを順番に読み込み -->
-    <script src="js/shared-database.js?v=2.13"></script>
+    <!-- 9つの独立モジュールを順番に読み込み -->
+    <script src="js/shared-database.js?v=2.14"></script>
     <script src="js/hokubatsu-database.js?v=2.00"></script>
-    <script src="js/shared-cards.js?v=2.09"></script>
+    <script src="js/shared-cards.js?v=2.14"></script>
     <script src="js/shared-ui.js?v=2.09"></script>
-    <script src="js/engine-solo.js?v=2.13"></script>
-    <script src="js/engine-lead.js?v=2.09"></script>
-    <script src="js/engine-def.js?v=2.13"></script>
-    <script src="js/engine-hokubatsu.js?v=2.07"></script>
+    <script src="js/engine-solo.js?v=2.14"></script>
+    <script src="js/engine-lead.js?v=2.14"></script>
+    <script src="js/engine-def.js?v=2.14"></script>
+    <script src="js/engine-gendef.js?v=2.14"></script>
+    <script src="js/engine-hokubatsu.js?v=2.14"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function() {
             if (window.SharedUI && SharedUI.updateModeUI) {
@@ -728,20 +800,30 @@
             window.addEventListener('dragover', function(e) { e.preventDefault(); }, false);
             window.addEventListener('drop', function(e) { e.preventDefault(); }, false);
 
+            var inactiveTabClasses = ['border-sangoku-cardBorder', 'bg-sangoku-cardBg/80', 'text-gray-300'];
+            var activeTabStyles = {
+                solo:      ['border-red-500', 'bg-gradient-to-br', 'from-red-950/60', 'to-sangoku-cardBg', 'text-red-300', 'shadow-[0_0_15px_rgba(239,68,68,0.25)]'],
+                lead:      ['border-amber-500', 'bg-gradient-to-br', 'from-amber-950/60', 'to-sangoku-cardBg', 'text-amber-300', 'shadow-[0_0_15px_rgba(245,158,11,0.25)]'],
+                def:       ['border-sky-500', 'bg-gradient-to-br', 'from-sky-950/60', 'to-sangoku-cardBg', 'text-sky-300', 'shadow-[0_0_15px_rgba(14,165,233,0.25)]'],
+                gendef:    ['border-emerald-500', 'bg-gradient-to-br', 'from-emerald-950/60', 'to-sangoku-cardBg', 'text-emerald-300', 'shadow-[0_0_15px_rgba(16,185,129,0.25)]'],
+                hokubatsu: ['border-purple-500', 'bg-gradient-to-br', 'from-purple-950/60', 'to-sangoku-cardBg', 'text-purple-300', 'shadow-[0_0_15px_rgba(168,85,247,0.25)]'],
+                list:      ['border-sangoku-gold', 'bg-gradient-to-br', 'from-amber-950/50', 'to-sangoku-cardBg', 'text-sangoku-gold', 'shadow-[0_0_15px_rgba(223,178,72,0.25)]']
+            };
+
             document.querySelectorAll('.nav-tab').forEach(function(tab) {
                 tab.addEventListener('click', function() {
                     document.querySelectorAll('.nav-tab').forEach(function(b) {
-                        b.classList.remove('active', 'border-red-500', 'text-red-400', 'border-amber-500', 'text-amber-400', 'border-sky-500', 'text-sky-400', 'border-purple-500', 'text-purple-400', 'border-sangoku-gold', 'text-sangoku-gold');
-                        b.classList.add('border-transparent', 'text-gray-400');
+                        b.classList.remove('active');
+                        Object.keys(activeTabStyles).forEach(function(k) {
+                            activeTabStyles[k].forEach(function(cls) { b.classList.remove(cls); });
+                        });
+                        inactiveTabClasses.forEach(function(cls) { b.classList.add(cls); });
                     });
-                    var activeColorClass =
-                        (tab.dataset.tab === 'lead')      ? 'border-amber-500 text-amber-400' :
-                        (tab.dataset.tab === 'solo')      ? 'border-red-500 text-red-400' :
-                        (tab.dataset.tab === 'def')       ? 'border-sky-500 text-sky-400' :
-                        (tab.dataset.tab === 'hokubatsu') ? 'border-purple-500 text-purple-400' :
-                        'border-sangoku-gold text-sangoku-gold';
-                    tab.classList.remove('border-transparent', 'text-gray-400');
-                    tab.className += ' active ' + activeColorClass;
+
+                    inactiveTabClasses.forEach(function(cls) { tab.classList.remove(cls); });
+                    var st = activeTabStyles[tab.dataset.tab] || activeTabStyles.list;
+                    st.forEach(function(cls) { tab.classList.add(cls); });
+                    tab.classList.add('active');
 
                     document.querySelectorAll('.tab-content').forEach(function(c) { c.classList.add('hidden'); });
                     var target = document.getElementById('tab-' + tab.dataset.tab);
@@ -765,6 +847,12 @@
                             if (!areaD || areaD.innerHTML.trim() === '') {
                                 AppCards.setStatusLog("兵士防御最適化計算を準備中...");
                                 setTimeout(function() { DefEngine.run(true); }, 16);
+                            }
+                        } else if (tab.dataset.tab === 'gendef') {
+                            var areaGD = document.getElementById('gendefDeckResultArea');
+                            if (!areaGD || areaGD.innerHTML.trim() === '') {
+                                AppCards.setStatusLog("武将防御最適化計算を準備中...");
+                                setTimeout(function() { GenDefEngine.run(true); }, 16);
                             }
                         } else if (tab.dataset.tab === 'hokubatsu') {
                             var areaH = document.getElementById('hokubatsuDeckResultArea');
