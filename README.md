@@ -7,7 +7,8 @@
 単騎と北伐がややこしいので参考になるデッキ構成が作れるかもしれません。
 
 
-<img width="1300" height="1230" alt="1fd9c24e86cca7d2d5be337f7e30464e" src="https://github.com/user-attachments/assets/0aa1b9ea-fcca-4a4b-a5f1-d5813abac1d1" />
+
+<img width="1312" height="1238" alt="d08baba41619d21d53d14277c50fc34c" src="https://github.com/user-attachments/assets/251097ba-f3fc-49f9-be10-ef6be31c7592" />
 <img width="1308" height="1221" alt="c5c1b5dc4080ca5570cf49326bddf174" src="https://github.com/user-attachments/assets/5638e525-e461-4b83-b983-c4f021fa9c38" />
 
 
@@ -75,7 +76,7 @@
  
 
 ## ■更新履歴  
-　ｖ2.14　【予定】UIを見やすく変更。北伐の調整。内政官の副将に明鏡＆錬鏡以外も選ばれるように変更  
+　ｖ2.14　UIを見やすく変更。北伐の調整。全カード自動収集スクリプトの防御数値取得に対応。武将防御を新設。内政官の副将に明鏡＆錬鏡以外も選ばれるように変更  
 　ｖ2.13　単騎の表示方法の見直し。兵防御に主要兵科個別計算追加。防御の内政官の数値取得ミスの修正  
 　ｖ2.10　engine-def.js 南蛮太守にアクティブスキル武将が選ばれないようにする修正を含む防御関連の調整  
 　ｖ2.09　覚醒持ちが副将になった場合の数値の修正。副将の兵科限定スキルの厳密化。防御関連の最適化  
