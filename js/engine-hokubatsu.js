@@ -1,5 +1,5 @@
 // ========================================================
-// 【北伐統合デッキ計算エンジン】js/engine-hokubatsu.js (Ver. 2.14)
+// 【北伐統合デッキ計算エンジン】js/engine-hokubatsu.js (Ver. 2.15a)
 // 役割：北伐引率・単騎統合デッキ最適化、引率エースを戦斧兵(斧)5人・大錘兵(錘)5人へ完全分離選出＆表示、憤帝撃系「守備側の錘兵科/斧兵科にダメージ」文言による兵科誤判定バグ修正、速度掩護陣・前後衛への攻:スキル/強襲スキル/非パッシブ誤選出修正、不要バナー削除、兵科限定バフ判定、副将覚醒無効化＆コスト変動、主将コピースキル、檄令・雷令＆覇超覇補正対応、天候・号令対応
 // ========================================================
 window.HokubatsuEngine = (function() {
@@ -1261,8 +1261,10 @@ window.HokubatsuEngine = (function() {
             var ace = s.item;
             var adj = setup.unifiedAdj.leadAddedStatsMap[ace.card.uniqueId] || { axeTBuff: 0, gBuff: 0, atkBonus: 0 };
             var effGenAtk = SharedDB.safeNum(ace.card.baseAttack, 1000) + adj.atkBonus;
-            var totAxeMult = ace.evAxe.tMult + SharedDB.safeNum(adj.axeTBuff, 0) + setup.leadSupportTroopBuffAxe + leadGoTotal;
+            var selfAndAdjMult = ace.evAxe.tMult + SharedDB.safeNum(adj.axeTBuff, 0);
+            var totAxeMult = selfAndAdjMult + setup.leadSupportTroopBuffAxe + leadGoTotal;
             var genMult = ace.evAxe.gMult + adj.gBuff + leadGoTotal;
+            s.selfAndAdjMult = selfAndAdjMult;
             s.totMult = totAxeMult;
             s.dmg = Math.floor((axeTroop.attack * troopCount * (1 + totAxeMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
         });
@@ -1271,8 +1273,10 @@ window.HokubatsuEngine = (function() {
             var ace = s.item;
             var adj = setup.unifiedAdj.leadAddedStatsMap[ace.card.uniqueId] || { hamTBuff: 0, gBuff: 0, atkBonus: 0 };
             var effGenAtk = SharedDB.safeNum(ace.card.baseAttack, 1000) + adj.atkBonus;
-            var totHamMult = ace.evHam.tMult + SharedDB.safeNum(adj.hamTBuff, 0) + setup.leadSupportTroopBuffHam + leadGoTotal;
+            var selfAndAdjMult = ace.evHam.tMult + SharedDB.safeNum(adj.hamTBuff, 0);
+            var totHamMult = selfAndAdjMult + setup.leadSupportTroopBuffHam + leadGoTotal;
             var genMult = ace.evHam.gMult + adj.gBuff + leadGoTotal;
+            s.selfAndAdjMult = selfAndAdjMult;
             s.totMult = totHamMult;
             s.dmg = Math.floor((hammerTroop.attack * troopCount * (1 + totHamMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
         });
@@ -1943,7 +1947,8 @@ window.HokubatsuEngine = (function() {
             var leadAxeAceSummaries = pickedLeadAxeAces.map(function(ace) {
                 var adj = unifiedAdj.leadAddedStatsMap[ace.card.uniqueId] || { axeTBuff: 0, gBuff: 0, spdPct: 0, atkBonus: 0 };
                 var effGenAtk = SharedDB.safeNum(ace.card.baseAttack, 1000) + adj.atkBonus;
-                var totAxeMult = ace.evAxe.tMult + SharedDB.safeNum(adj.axeTBuff, 0) + leadSupportTroopBuffAxe + leadGoTotal;
+                var selfAndAdjMult = ace.evAxe.tMult + SharedDB.safeNum(adj.axeTBuff, 0);
+                var totAxeMult = selfAndAdjMult + leadSupportTroopBuffAxe + leadGoTotal;
                 var genMult = ace.evAxe.gMult + adj.gBuff + leadGoTotal;
                 var dmgAxe = Math.floor((axeTroop.attack * troopCount * (1 + totAxeMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
                 var totalSpdPct = ace.evAxe.speedPct + adj.spdPct + leadSpeedTotalPct;
@@ -1951,6 +1956,7 @@ window.HokubatsuEngine = (function() {
                 return {
                     item: ace,
                     dmg: dmgAxe,
+                    selfAndAdjMult: selfAndAdjMult,
                     totMult: totAxeMult,
                     finalTroopSpeed: finalTroopSpeed
                 };
@@ -1960,7 +1966,8 @@ window.HokubatsuEngine = (function() {
             var leadHammerAceSummaries = pickedLeadHammerAces.map(function(ace) {
                 var adj = unifiedAdj.leadAddedStatsMap[ace.card.uniqueId] || { hamTBuff: 0, gBuff: 0, spdPct: 0, atkBonus: 0 };
                 var effGenAtk = SharedDB.safeNum(ace.card.baseAttack, 1000) + adj.atkBonus;
-                var totHamMult = ace.evHam.tMult + SharedDB.safeNum(adj.hamTBuff, 0) + leadSupportTroopBuffHam + leadGoTotal;
+                var selfAndAdjMult = ace.evHam.tMult + SharedDB.safeNum(adj.hamTBuff, 0);
+                var totHamMult = selfAndAdjMult + leadSupportTroopBuffHam + leadGoTotal;
                 var genMult = ace.evHam.gMult + adj.gBuff + leadGoTotal;
                 var dmgHam = Math.floor((hammerTroop.attack * troopCount * (1 + totHamMult / 100) + effGenAtk * (1 + genMult / 100)) * buff10Mult);
                 var totalSpdPct = ace.evHam.speedPct + adj.spdPct + leadSpeedTotalPct;
@@ -1968,6 +1975,7 @@ window.HokubatsuEngine = (function() {
                 return {
                     item: ace,
                     dmg: dmgHam,
+                    selfAndAdjMult: selfAndAdjMult,
                     totMult: totHamMult,
                     finalTroopSpeed: finalTroopSpeed
                 };
@@ -2283,7 +2291,11 @@ window.HokubatsuEngine = (function() {
                         </div>
                         <div class="mt-2 pt-1.5 border-t border-gray-800 font-mono text-[10px] space-y-1">
                             <div class="flex justify-between items-center ${boxBgCls} px-1.5 py-0.5 rounded border ${boxBorderCls}">
-                                <span class="${boxLabelCls} font-bold">${troopLabel}(10万):</span>
+                                <span class="${boxLabelCls} font-bold">主将+副将:</span>
+                                <span class="text-amber-300 font-extrabold">+${SharedDB.formatBuffNum(s.selfAndAdjMult)}%</span>
+                            </div>
+                            <div class="flex justify-between items-center bg-gray-900/70 px-1.5 py-0.5 rounded border border-gray-700/60 text-[9px]">
+                                <span class="text-gray-400">${troopLabel}(10万):</span>
                                 <span class="text-white font-bold">${s.dmg.toLocaleString()}</span>
                             </div>
                             <div class="text-right text-[9px] text-gray-400">
